@@ -27,6 +27,8 @@ def generate_mesh(dimension, boundaries):
         Initial value is 0.
         If 1D: 1-dimensional array containing x-velocity
         If 2D: first index denotes velocity component
+    grid_spacing : float (1D), 2x1 np.ndarray (2D)
+        Distance between two grid points
     """
     if type(dimension) == int:
         dimensionality = 1
@@ -38,6 +40,7 @@ def generate_mesh(dimension, boundaries):
         case 1: # code for 1D mesh generation
             # initialise position grid
             position = np.linspace(boundaries[0], boundaries[1], num = dimension)
+            grid_spacing = position[1]-position[0]
 
             # initialise velocity array
             velocity = np.zeros(dimension + 2, dtype = float)
@@ -52,13 +55,15 @@ def generate_mesh(dimension, boundaries):
 
             position = np.meshgrid(x,y)
 
+            grid_spacing = np.array([position[1,0]-position[0,0], position[0,1]-position[0,0]])
+
             # initialise velocity array
             velocity = np.zeros( (dimensionality, dimension[0], dimension[1]) )
 
         case _:
             raise ValueError("Grid must be 1D or 2D")
 
-    return position, velocity
+    return position, velocity, grid_spacing
 
 
 def viscosity_averaging( init_viscosity, mode = "harmonicmean" ):
@@ -92,19 +97,32 @@ def initialise_matrix_problem( dimension ):
     return A, d
 
 
-def implement_pressure_gradient( position, d, pressure_gradient ):
+def implement_pressure_gradient( d, pressure_gradient, grid_spacing ):
 
-    # first we will build the vector d
-    grid_spacing = position[1] - position[0]
     d += pressure_gradient * grid_spacing**2 
 
     return d
 
 
 def implement_dirichlet_bc( A, d, bc_index, bc_value ):
+
+    A[bc_index+1, bc_index+1] = 1
+    d[bc_index+1] = bc_value
+
     return A, d 
 
 
-def implement_neumann_bc( A, d, bc_index, bc_value ):
+def implement_lower_neumann_bc( A, d, bc_index, bc_value, grid_spacing ):
+
+    A[bc_index, bc_index] = 1
+    A[bc_index, bc_index+2] = -1
+    d[bc_index] = -2 * bc_value * grid_spacing
     return A,d
 
+def implement_upper_neumann_bc( A, d, bc_index, bc_value, grid_spacing ):
+
+    A[bc_index, bc_index] = 1
+    A[bc_index, bc_index+2] = -1
+    d[bc_index+2] = -2 * bc_value * grid_spacing
+
+    return A,d
