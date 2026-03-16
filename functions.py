@@ -8,72 +8,57 @@ from tqdm import tqdm
 
 def generate_mesh(dimension, boundaries):
     """
-    Generates a mesh in the dimensions specified
+    Generates a 1D mesh in the dimensions specified
 
     Params:
-    dimensions : int (1D) or 2x1 np.ndarray (2D)
-        Array containing the dimensions of the rectangular grid.
-        Supports 1D and 2D
-    boundaries : 2x1 (1D) or 2x2 (2D) np.ndarray
+    dimensions : int
+        The dimensions of the 1D grid.
+    boundaries : 2x1 np.ndarray
         Array containing the boundaries of each dimension.
-        If 2D: axis 0 gives x or y, axis 1 gives lower/upper limit
     
     Returns:
-    position : np.ndarray 
+    position : 1D np.ndarray 
         Array containing the positions of the grid cells.
-    velocity : np.ndarray
-        Array to store the velocities in the mesh.
-        Adds one extra layer of edge cells at every boundary.
-        Initial value is 0.
-        If 1D: 1-dimensional array containing x-velocity
-        If 2D: first index denotes velocity component
-    grid_spacing : float (1D), 2x1 np.ndarray (2D)
+    grid_spacing : float
         Distance between two grid points
     """
-    if type(dimension) == int:
-        dimensionality = 1
-    elif type(dimension) == np.ndarray:
-        dimensionality = 2
-    else: raise ValueError("Dimensions must be int for 1D, or a 2x1 list for 2D grid")
+    if type(dimension) != int:
+        raise ValueError("Dimensions must be int")
 
-    match dimensionality:
-        case 1: # code for 1D mesh generation
-            # initialise position grid
-            position = np.linspace(boundaries[0], boundaries[1], num = dimension)
-            grid_spacing = position[1]-position[0]
+    # initialise position grid
+    position = np.linspace(boundaries[0], boundaries[1], num = dimension)
+    grid_spacing = position[1]-position[0]
 
-            # initialise velocity array
-            velocity = np.zeros(dimension + 2, dtype = float)
-
-        case 2: # code for 2D mesh generation
-            if len(dimension) != 2:
-                raise ValueError("Grid must be 2D!")
-
-            # initialise position grid
-            x = np.linspace( boundaries[0,0], boundaries[0,1], dimension[0] )
-            y = np.linspace( boundaries[1,0], boundaries[1,1], dimension[1] )
-
-            position = np.meshgrid(x,y)
-
-            grid_spacing = np.array([position[1,0]-position[0,0], position[0,1]-position[0,0]])
-
-            # initialise velocity array
-            velocity = np.zeros( (dimensionality, dimension[0], dimension[1]) )
-
-        case _:
-            raise ValueError("Grid must be 1D or 2D")
-
-    return position, velocity, grid_spacing
+    return position, grid_spacing
 
 
 def viscosity_averaging( init_viscosity, mode = "harmonicmean" ):
-    
+    """
+    Makes a new viscosity array that is aligned with 
+    how viscosity is used in the discretisation.
+    Use this if you know your viscosity at the center of the grid cells.
+
+    Params:
+    init_viscosity : 1D np.ndarray
+        The viscosities at the center of the grid cells.
+    mode : str
+        What averaging method to use. 
+        Options: 
+            harmonicmean : Harmonic mean
+            arithmeticmean : Arithmetic mean
+            geometricmean : Geometric mean
+
+    Returns:
+    viscosity : 1D np.ndarray
+        Averaged viscosities array: viscosities at the edges of the grid cells
+    """
+
     # pad viscosities to have values at the boundaries
     viscosity_padded = np.pad( init_viscosity, pad_width = 1, mode = "edge" )
 
     match mode:     # select what averaging to use to determine viscosity for differencing
         case "harmonicmean":
-            viscosity = np.reciprocal(
+            viscosity = 2 * np.reciprocal(
                 np.reciprocal(viscosity_padded[:-1]) + np.reciprocal(viscosity_padded[1:])
             )
         
@@ -89,40 +74,100 @@ def viscosity_averaging( init_viscosity, mode = "harmonicmean" ):
     return viscosity # n_cells + 3
 
 
-def initialise_matrix_problem( dimension ):
-    
+def initialise_matrix_problem( dimension, viscosity ):
+    """
+    Initialises the matrix problem that solves for the velocity.
+    Matrix A is filled in, d is yet to be filled using a different
+    function using the pressure gradient or the average velocity.
+
+    Params: 
+    dimension : int
+        The dimensions of the 1D grid.
+    viscosity : 1D np.ndarray
+        Array of viscosities at the edges of the grid cells
+    """
+
     A = np.zeros( (dimension + 2, dimension + 2), dtype = float )
     d = np.zeros( dimension+2, dtype = float ) 
+
+    for i in range(dimension):
+        A[i+1,i] = -viscosity[i]
+        A[i+1,i+1] = viscosity[i] + viscosity[i+1]
+        A[i+1,i+2] = -viscosity[i+1]
+
+    A[0,0] = 1
+    A[-1,-1] = 1
 
     return A, d
 
 
 def implement_pressure_gradient( d, pressure_gradient, grid_spacing ):
+    """
+    Fills in the vector d to enforce a given pressure gradient.
+    Call this before implementing the boundary conditions.
 
-    d += pressure_gradient * grid_spacing**2 
+    Params: 
+    d : 1D np.ndarray
+        Vector d to be filled in
+    pressure_gradient : float
+        The pressure gradient to be enforced
+    grid_spacing : float
+        The distance between two grid points
+    """
+
+    d[1:-1] -= pressure_gradient * grid_spacing**2 
 
     return d
 
 
 def implement_dirichlet_bc( A, d, bc_index, bc_value ):
+    """
+    Modifies A and d to implement a Dirichlet boundary condition at
+    a certain grid point to have a certain value.
+    Give the index in terms of the original grid location, as 
+    the matrix is padded with respect to the original grid.
+    """
 
+    A[bc_index+1, :] = 0
     A[bc_index+1, bc_index+1] = 1
     d[bc_index+1] = bc_value
 
     return A, d 
 
 
-def implement_lower_neumann_bc( A, d, bc_index, bc_value, grid_spacing ):
+def implement_lower_neumann_bc( A, d, bc_value, grid_spacing ):
+    """
+    Modifies A and d to implement a Neumann boundary condition at
+    the lower grid point with a certain value.
+    """
 
-    A[bc_index, bc_index] = 1
-    A[bc_index, bc_index+2] = -1
-    d[bc_index] = -2 * bc_value * grid_spacing
-    return A,d
+    A[0, :] = 0
+    A[0, 0] = 1
+    A[0, 2] = -1
+    d[0] = -2 * bc_value * grid_spacing
 
-def implement_upper_neumann_bc( A, d, bc_index, bc_value, grid_spacing ):
+    return A, d
 
-    A[bc_index, bc_index] = 1
-    A[bc_index, bc_index+2] = -1
-    d[bc_index+2] = -2 * bc_value * grid_spacing
 
-    return A,d
+def implement_upper_neumann_bc( A, d, bc_value, grid_spacing ):
+    """
+    Modifies A and d to implement a Neumann boundary condition at
+    the upper grid point with a certain value.
+    """
+
+    A[-1, :] = 0
+    A[-1, -3] = 1
+    A[-1, -1] = -1
+    d[-1] = -2 * bc_value * grid_spacing
+
+    return A, d
+
+
+def solve( A, d ): 
+    """
+    Solves the matrix problem and returns the solution.
+    """
+
+    solution = np.linalg.solve( A, d )
+
+    return solution
