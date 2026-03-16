@@ -120,17 +120,32 @@ def implement_pressure_gradient( d, pressure_gradient, grid_spacing ):
     return d
 
 
-def implement_dirichlet_bc( A, d, bc_index, bc_value ):
+def implement_lower_dirichlet_bc( A, d, bc_value ):
     """
     Modifies A and d to implement a Dirichlet boundary condition at
-    a certain grid point to have a certain value.
-    Give the index in terms of the original grid location, as 
-    the matrix is padded with respect to the original grid.
+    the lower boundary point to have a certain value.
     """
+    A[0, :] = 0
+    A[0, 0] = 1
+    d[0] = bc_value
+    A[1, :] = 0
+    A[1, 1] = 1
+    d[1] = bc_value
 
-    A[bc_index+1, :] = 0
-    A[bc_index+1, bc_index+1] = 1
-    d[bc_index+1] = bc_value
+    return A, d 
+
+
+def implement_upper_dirichlet_bc( A, d, bc_value ):
+    """
+    Modifies A and d to implement a Dirichlet boundary condition at
+    the upper boundary point to have a certain value.
+    """
+    A[-1, :] = 0
+    A[-1, -1] = 1
+    d[-1] = bc_value
+    A[-2, :] = 0
+    A[-2, -2] = 1
+    d[-2] = bc_value
 
     return A, d 
 
