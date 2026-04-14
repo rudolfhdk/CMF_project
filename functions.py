@@ -31,158 +31,207 @@ def generate_mesh(dimension, boundaries):
 
     return position, grid_spacing
 
+def generate_pipe_mesh( 
+        size_r, boundary_r, size_z, upperboundary_z, lowerboundary_z = 0 
+        ):
 
-def viscosity_averaging( init_viscosity, mode = "harmonicmean" ):
-    """
-    Makes a new viscosity array that is aligned with 
-    how viscosity is used in the discretisation.
-    Use this if you know your viscosity at the center of the grid cells.
+    # uniform grid, with ghost cells
+    dr = boundary_r/(size_r-1)
+    r = np.linspace(-dr, boundary_r+dr, size_r+2)
+    # r += dr/2
 
-    Params:
-    init_viscosity : 1D np.ndarray
-        The viscosities at the center of the grid cells.
-    mode : str
-        What averaging method to use. 
-        Options: 
-            harmonicmean : Harmonic mean
-            arithmeticmean : Arithmetic mean
-            geometricmean : Geometric mean
+    dz = (upperboundary_z-lowerboundary_z)/size_z
+    z = np.linspace( lowerboundary_z-dz, upperboundary_z+dz, size_z+2 )
 
-    Returns:
-    viscosity : 1D np.ndarray
-        Averaged viscosities array: viscosities at the edges of the grid cells
-    """
+    rr,zz = np.meshgrid(r[1:-1], z[1:-1], sparse=False, indexing="ij")
 
-    # pad viscosities to have values at the boundaries
-    viscosity_padded = np.pad( init_viscosity, pad_width = 1, mode = "edge" )
+    return r, z, np.array([rr, zz], dtype = object), np.array([dr, dz], dtype=object)
 
-    match mode:     # select what averaging to use to determine viscosity for differencing
-        case "harmonicmean":
-            viscosity = 2 * np.reciprocal(
-                np.reciprocal(viscosity_padded[:-1]) + np.reciprocal(viscosity_padded[1:])
-            )
-        
-        case "arithmeticmean":
-            viscosity = (viscosity_padded[1:] + viscosity_padded[:-1])/2
+def initialise_matrix_problem( 
+        r, dgrid, velocity, dynamicviscosity, density, 
+        bodyforce, dP, dimensions
+        ):
+    
+    u_theta = velocity[0]; u_z = velocity[1]
+    dr = dgrid[0]; dz = dgrid[1]
+    bodyforce_r = bodyforce[0]; bodyforce_z = bodyforce[1]
+    viscosity = dynamicviscosity/density
+    dP_r = dP[0]; dP_z = dP[1]
 
-        case "geometricmean":
-            viscosity = np.sqrt(viscosity_padded[1:] * viscosity_padded[:-1])
+    # empty arrays to store coefficients
+    Cr_P = np.zeros(dimensions+2)
+    Cr_N = np.zeros_like(Cr_P); Cr_S = np.zeros_like(Cr_P)
+    Cr_E = np.zeros_like(Cr_P); Cr_W = np.zeros_like(Cr_P); Qr = np.zeros_like(Cr_P)
 
-    # pad viscosities once more so we can handle velocity edge layer
-    viscosity = np.pad(viscosity, pad_width = 1, mode = "edge")
+    Cz_P = np.zeros_like(Cr_P); Cz_N = np.zeros_like(Cr_P); Cz_S = np.zeros_like(Cr_P)
+    Cz_E = np.zeros_like(Cr_P); Cz_W = np.zeros_like(Cr_P); Qz = np.zeros_like(Cr_P)
 
-    return viscosity # n_cells + 3
+    # coefficients of matrix problem
+    # r-direction
+    Cr_P[2:,:] = 2 * viscosity[2:,:] * (dr**2+dz**2) + \
+        viscosity[2:,:]/r[2:,None]**2 * dr**2 * dz**2
+    
+    Cr_N[2:,:] =  1/2*dz*dr**2 * u_z[2:,:] - viscosity[2:,:] * dr**2
+    Cr_S[2:,:] = -1/2*dz*dr**2 * u_z[2:,:] - viscosity[2:,:] * dr**2
+    
+    Cr_E[2:,:] = -1/2*viscosity[2:,:]*dz**2*dr/r[2:,None] - viscosity[2:,:] * dz**2
+    Cr_W[2:,:] =  1/2*viscosity[2:,:]*dz**2*dr/r[2:,None] - viscosity[2:,:] * dz**2
 
+    Qr[2:,:] = bodyforce_r[2:,:] * dz**2 * dr**2
 
-def initialise_matrix_problem( dimension, viscosity ):
-    """
-    Initialises the matrix problem that solves for the velocity.
-    Matrix A is filled in, d is yet to be filled using a different
-    function using the pressure gradient or the average velocity.
+    # implement dirichlet condition at r = 0 for theta velocity; 
+    # Neumann is satisfied automatically
+    Cr_P[1,:] = 1; Qr[1,:] = 0
+    Cr_N[1,:] = 0; Cr_S[1,:] = 0
+    Cr_E[1,:] = 0; Cr_W[1,:] = 0
 
-    Params: 
-    dimension : int
-        The dimensions of the 1D grid.
-    viscosity : 1D np.ndarray
-        Array of viscosities at the edges of the grid cells
-    """
+    # z-direction
+    Cz_P[2:,:] = 2 * viscosity[2:,:] * (dr**2+dz**2)
 
-    A = np.zeros( (dimension + 2, dimension + 2), dtype = float )
-    d = np.zeros( dimension+2, dtype = float ) 
+    Cz_N[2:,:] =  1/2*dz*dr**2 * u_z[2:,:] - viscosity[2:,:] * dr**2
+    Cz_S[2:,:] = -1/2*dz*dr**2 * u_z[2:,:] - viscosity[2:,:] * dr**2
 
-    for i in range(dimension):
-        A[i+1,i] = -viscosity[i]
-        A[i+1,i+1] = viscosity[i] + viscosity[i+1]
-        A[i+1,i+2] = -viscosity[i+1]
+    Cz_E[2:,:] = -1/2*viscosity[2:,:]*dz**2*dr/r[2:,None] - viscosity[2:,:] * dz**2
+    Cz_W[2:,:] =  1/2*viscosity[2:,:]*dz**2*dr/r[2:,None] - viscosity[2:,:] * dz**2
 
-    A[0,0] = 1
-    A[-1,-1] = 1
+    Qz[2:,:] = -dr**2*dz**2/density * dP_z[2:,:] + dr**2*dz**2*bodyforce_z[2:,:]
 
-    return A, d
+    return np.array([Cr_P,Cr_N,Cr_S,Cr_E,Cr_W,Qr]), np.array([Cz_P,Cz_N,Cz_S,Cz_E,Cz_W,Qz])
 
+def wallDirichletBC(Cr, Cz, u_r_wall, u_z_wall):
+    
+    Cr[1:5,-1,:] = 0
+    Cr[0,-1,:] = 1
+    Cr[5,-1,:] = u_r_wall
+    
+    Cz[1:5,-1,:] = 0
+    Cz[0,-1,:] = 1
+    Cz[5,-1,:] = u_z_wall
 
-def implement_pressure_gradient( d, pressure_gradient, grid_spacing ):
-    """
-    Fills in the vector d to enforce a given pressure gradient.
-    Call this before implementing the boundary conditions.
+    return Cr, Cz
 
-    Params: 
-    d : 1D np.ndarray
-        Vector d to be filled in
-    pressure_gradient : float
-        The pressure gradient to be enforced
-    grid_spacing : float
-        The distance between two grid points
-    """
+def wallNeumannBC(Cr, Cz, dgrid, du_r_wall, du_z_wall):
 
-    d[1:-1] -= pressure_gradient * grid_spacing**2 
+    Cr[:,-2,:] = 0
+    Cr[3,-2,:] = 1
+    Cr[4,-2,:] = -1
+    Cr[5,-2,:] = 2 * dgrid[0] * du_r_wall
 
-    return d
+    Cz[:,-2,:] = 0
+    Cz[3,-2,:] = 1
+    Cz[4,-2,:] = -1
+    Cz[5,-2,:] = 2 * dgrid[0] * du_z_wall
 
+    return Cr, Cz
 
-def implement_lower_dirichlet_bc( A, d, bc_value ):
-    """
-    Modifies A and d to implement a Dirichlet boundary condition at
-    the lower boundary point to have a certain value.
-    """
-    A[0, :] = 0
-    A[0, 0] = 1
-    d[0] = bc_value
-    A[1, :] = 0
-    A[1, 1] = 1
-    d[1] = bc_value
+def inletDirichletBC(Cr, Cz, u_r_inlet, u_z_inlet):
 
-    return A, d 
+    Cr[1:5,:,1] = 0
+    Cr[0,:,1] = 1
+    Cr[5,:,1] = u_r_inlet
+    
+    Cz[1:5,:,1] = 0
+    Cz[0,:,1] = 1
+    Cz[5,:,1] = u_z_inlet
 
+    return Cr, Cz
 
-def implement_upper_dirichlet_bc( A, d, bc_value ):
-    """
-    Modifies A and d to implement a Dirichlet boundary condition at
-    the upper boundary point to have a certain value.
-    """
-    A[-1, :] = 0
-    A[-1, -1] = 1
-    d[-1] = bc_value
-    A[-2, :] = 0
-    A[-2, -2] = 1
-    d[-2] = bc_value
+def outletNeumannBC(Cr, Cz, dgrid, du_r_outlet, du_z_outlet):
 
-    return A, d 
+    Cr[:,:,-2] = 0
+    Cr[1,:,-2] = 1
+    Cr[2,:,-2] = -1
+    Cr[5,:,-2] = 2 * dgrid[1] * du_r_outlet
 
+    Cz[:,:,-2] = 0
+    Cz[1,:,-2] = 1
+    Cz[2,:,-2] = -1
+    Cz[5,:,-2] = 2 * dgrid[1] * du_z_outlet
 
-def implement_lower_neumann_bc( A, d, bc_value, grid_spacing ):
-    """
-    Modifies A and d to implement a Neumann boundary condition at
-    the lower grid point with a certain value.
-    """
+    return Cr, Cz
 
-    A[0, :] = 0
-    A[0, 0] = 1
-    A[0, 2] = -1
-    d[0] = -2 * bc_value * grid_spacing
-
-    return A, d
-
-
-def implement_upper_neumann_bc( A, d, bc_value, grid_spacing ):
-    """
-    Modifies A and d to implement a Neumann boundary condition at
-    the upper grid point with a certain value.
-    """
-
-    A[-1, :] = 0
-    A[-1, -3] = 1
-    A[-1, -1] = -1
-    d[-1] = -2 * bc_value * grid_spacing
-
-    return A, d
-
-
-def solve( A, d ): 
+def solve( Cr, Cz, u_r, u_z, dimensions, 
+        convergence = 1e-3, maxiterations = 1000 
+        ): 
     """
     Solves the matrix problem and returns the solution.
     """
+    # unpack r-coefficients
+    ar = Cr[1]
+    br = Cr[0]
+    cr = Cr[2]
+    dr = np.zeros_like(Cr[5])
+    dr[0] = Cr[5][0]
+    dr[-1] = Cr[5][-1]
 
-    solution = np.linalg.solve( A, d )
+    # unpack z-coefficients
+    az = Cz[1]
+    bz = Cz[0]
+    cz = Cz[2]
+    dz = np.zeros_like(Cz[5])
+    dz[0] = Cz[5][0]
+    dz[-1] = Cz[5][-1]
 
-    return solution
+    # solve line-by-line in north-south direction, and sweep over all radial coordinates
+    # iteratively until converged
+
+    previous_r = u_r
+    change_r = 1
+    iteration = 0
+    while np.max(change_r) > convergence and iteration < maxiterations:
+        
+        dr[1:-1] = Cr[5][1:-1] - Cr[3][1:-1] * previous_r[2:] - Cr[4][1:-1] * previous_r[:-2]
+        
+        solution_r = np.zeros_like(previous_r)
+        for i in (range(1, dimensions[0]-1)): 
+            solution_r[i] = TDMAsolver( ar[i], br[i], cr[i], dr[i] )
+
+        change_r = np.abs(solution_r - previous_r)
+        previous_r = solution_r
+        iteration += 1
+
+    print("u_r converged")
+
+    previous_z = u_z
+    change_z = 1
+    iteration = 0
+    while np.max(change_z) > convergence and iteration < maxiterations:
+
+        dz[1:-1] = Cz[5][1:-1] - Cz[3][1:-1] * previous_z[2:] - Cz[4][1:-1] * previous_z[:-2]
+        # print("iteration", iteration)
+        solution_z = np.zeros_like(previous_z)
+        for i in (range(1, dimensions[1]-1)):
+            # print("i", i)
+            solution_z[i] = TDMAsolver( az[i], bz[i], cz[i], dz[i] )
+        
+        change_z = np.abs(solution_z - previous_z)
+        # print((change_z))
+        previous_z = solution_z
+        iteration +=1
+
+    print("u_z converged")
+
+    return solution_r, solution_z
+
+def TDMAsolver(a, b, c, d):
+    '''
+    TDMA solver, a b c d can be NumPy array type or Python list type.
+    refer to http://en.wikipedia.org/wiki/Tridiagonal_matrix_algorithm
+    and to http://www.cfd-online.com/Wiki/Tridiagonal_matrix_algorithm_-_TDMA_(Thomas_algorithm). 
+    taken from https://gist.github.com/TheoChristiaanse/d168b7e57dd30342a81aa1dc4eb3e469
+    '''
+    nf = len(d) # number of equations
+    ac, bc, cc, dc = map(np.array, (a, b, c, d)) # copy arrays
+    for it in range(1, nf):
+        mc = ac[it-1]/bc[it-1]
+        # print(it, bc[it])
+        bc[it] = bc[it] - mc*cc[it-1] 
+        dc[it] = dc[it] - mc*dc[it-1]
+        	    
+    xc = bc
+    xc[-1] = dc[-1]/bc[-1]
+
+    for il in range(nf-2, -1, -1):
+        xc[il] = (dc[il]-cc[il]*xc[il+1])/bc[il]
+
+    return xc
