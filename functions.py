@@ -5,32 +5,6 @@ Contains functions used in the simulation.
 import numpy as np
 from tqdm import tqdm
 
-
-def generate_mesh(dimension, boundaries):
-    """
-    Generates a 1D mesh in the dimensions specified
-
-    Params:
-    dimensions : int
-        The dimensions of the 1D grid.
-    boundaries : 2x1 np.ndarray
-        Array containing the boundaries of each dimension.
-    
-    Returns:
-    position : 1D np.ndarray 
-        Array containing the positions of the grid cells.
-    grid_spacing : float
-        Distance between two grid points
-    """
-    if type(dimension) != int:
-        raise ValueError("Dimensions must be int")
-
-    # initialise position grid
-    position = np.linspace(boundaries[0], boundaries[1], num = dimension)
-    grid_spacing = position[1]-position[0]
-
-    return position, grid_spacing
-
 def generate_pipe_mesh( 
         size_r, boundary_r, size_z, upperboundary_z, lowerboundary_z = 0 
         ):
@@ -38,7 +12,7 @@ def generate_pipe_mesh(
     # uniform grid, with ghost cells
     dr = boundary_r/(size_r-1)
     r = np.linspace(-dr, boundary_r+dr, size_r+2)
-    # r += dr/2
+    r += dr/2 # avoid singularity at r = 0
 
     dz = (upperboundary_z-lowerboundary_z)/size_z
     z = np.linspace( lowerboundary_z-dz, upperboundary_z+dz, size_z+2 )
@@ -47,108 +21,331 @@ def generate_pipe_mesh(
 
     return r, z, np.array([rr, zz], dtype = object), np.array([dr, dz], dtype=object)
 
-def initialise_matrix_problem( 
-        r, dgrid, velocity, dynamicviscosity, density, 
-        bodyforce, dP, dimensions
+def build_matrix_v(
+        r, dr, dz, w, # w is the axial velocity, for convective terms
+        dynamicviscosity, density, bodyforce, dimensions
+        ):
+    """
+    Calculates the coefficients for the matrix problem for velocity
+    in direction theta, according to the derived discretisation of 
+    cylindrical N-S. Assumes uniform grid size.
+    """
+    nu = dynamicviscosity/density # kinematic viscosity
+
+    # initialise arrays for coefficients
+    CP = np.zeros(dimensions + 2)
+    CN = CP.copy(); CS = CP.copy(); CE = CP.copy(); CW = CP.copy()
+    QP = CP.copy()
+
+    # compute coefficients for discretisation
+    CP = nu * ( 2 * (dz**2 + dr**2) + (dr**2 * dz**2)/r**2 )
+    CN =   (dz * dr**2/2) * w - nu * dr**2
+    CS = - (dz * dr**2/2) * w - nu * dr**2
+    CE = - dz**2 * nu * (1 + dr/(2*r))
+    CW = - dz**2 * nu * (1 - dr/(2*r))
+    QP = bodyforce * dr**2 * dz**2
+
+    # special case at first grid point bordering the axis
+    CP[0,:] = nu[0,:] * (6*dz**2 + 2*dr**2)
+    CE[0,:] = -2 * nu[0,:] * dz**2
+    CW[0,:] = 0
+
+    # wrap it all in a dict
+    C = {}
+    C["P"] = CP
+    C["N"] = CN; C["S"] = CS
+    C["E"] = CE; C["W"] = CW
+    C["Q"] = QP
+
+    return C
+    
+def build_matrix_w(
+        r, dr, dz, w, # w is the axial velocity, for convective terms
+        dynamicviscosity, density, bodyforce, dP, dimensions
+        ):
+    """
+    Calculates the coefficients for the matrix problem for axial velocity
+    according to the derived discretisation of cylindrical N-S. 
+    Assumes uniform grid size.
+    """
+    nu = dynamicviscosity/density # kinematic viscosity
+
+    # initialise arrays for coefficients
+    CP = np.zeros(dimensions + 2)
+    CN = CP.copy(); CS = CP.copy(); CE = CP.copy(); CW = CP.copy()
+    QP = CP.copy()
+
+    # compute coefficients for discretisation
+    CP = nu * 2 * (dz**2 + dr**2)
+    CN =   (dz * dr**2/2) * w - nu * dr**2
+    CS = - (dz * dr**2/2) * w - nu * dr**2
+    CE = - dz**2 * nu * (1 + dr/(2*r))
+    CW = - dz**2 * nu * (1 - dr/(2*r))
+    QP = (bodyforce - dP/density) * dr**2 * dz**2
+
+    # special case at first grid point bordering the axis
+    CP[0,:] = nu[0,:] * (2*dz**2 + 2*dr**2)
+    CE[0,:] = -2 * nu[0,:] * dz**2
+    CW[0,:] = 0
+
+    # wrap it all in a dict
+    C = {}
+    C["P"] = CP
+    C["N"] = CN; C["S"] = CS
+    C["E"] = CE; C["W"] = CW
+    C["Q"] = QP
+
+    return C
+
+
+def wallDirichletBC(
+        C, values
+        ):
+
+    # modify second to last index, because of ghost cell layer behind the wall
+    C["P"][-2,:] = 1
+    C["N"][-2,:] = 0; C["S"][-2,:] = 0; C["E"][-2,:] = 0; C["W"][-2,:] = 0
+    C["Q"][-2,:] = values
+
+    # add flag to dict to specify BC
+    C["wallBC"] = "Dirichlet"
+
+    return C
+
+def wallNeumannBC(
+        C, values, dr
         ):
     
-    u_theta = velocity[0]; u_z = velocity[1]
-    dr = dgrid[0]; dz = dgrid[1]
-    bodyforce_r = bodyforce[0]; bodyforce_z = bodyforce[1]
-    viscosity = dynamicviscosity/density
-    dP_r = dP[0]; dP_z = dP[1]
+    # modify second to last index, because of ghost cell layer behind the wall
+    # the north and south neighbours are left alone, they are handled in the source term later
+    C["W"][-2,:] = C["W"][-2,:] + C["E"][-2,:]
+    C["Q"][-2,:] = C["Q"][-2,:] - 2 * values * dr * C["E"][-2,:]
+    C["E"][-2,:] = 0
 
-    # empty arrays to store coefficients
-    Cr_P = np.zeros(dimensions+2)
-    Cr_N = np.zeros_like(Cr_P); Cr_S = np.zeros_like(Cr_P)
-    Cr_E = np.zeros_like(Cr_P); Cr_W = np.zeros_like(Cr_P); Qr = np.zeros_like(Cr_P)
+    # add flag to dict to specify BC
+    C["wallBC"] = "Neumann"
 
-    Cz_P = np.zeros_like(Cr_P); Cz_N = np.zeros_like(Cr_P); Cz_S = np.zeros_like(Cr_P)
-    Cz_E = np.zeros_like(Cr_P); Cz_W = np.zeros_like(Cr_P); Qz = np.zeros_like(Cr_P)
+    return C
 
-    # coefficients of matrix problem
-    # r-direction
-    Cr_P[2:,:] = 2 * viscosity[2:,:] * (dr**2+dz**2) + \
-        viscosity[2:,:]/r[2:,None]**2 * dr**2 * dz**2
+def inletDirichletBC(
+        C, values, index = 1
+        ):
+
+    # modify second index, because of ghost cell layer before the inlet
+    C["P"][:,index] = 1
+    C["N"][:,index] = 0; C["S"][:,index] = 0; C["E"][:,index] = 0; C["W"][:,index] = 0
+    C["Q"][:,index] = values
+
+    # add flag to dict to specify BC
+    C["inletBC"] = "Dirichlet"
+
+    return C
+
+def outletDirichletBC(
+        C, values, index = -2
+        ):
     
-    Cr_N[2:,:] =  1/2*dz*dr**2 * u_z[2:,:] - viscosity[2:,:] * dr**2
-    Cr_S[2:,:] = -1/2*dz*dr**2 * u_z[2:,:] - viscosity[2:,:] * dr**2
+    # just use the other function but at the outlet
+    # modify second to last index, because of ghost cell layer before the outlet
+    C = inletDirichletBC(C, values, index)
+
+    return C
+
+def inletNeumannBC(
+        C, values, dz
+        ):
     
-    Cr_E[2:,:] = -1/2*viscosity[2:,:]*dz**2*dr/r[2:,None] - viscosity[2:,:] * dz**2
-    Cr_W[2:,:] =  1/2*viscosity[2:,:]*dz**2*dr/r[2:,None] - viscosity[2:,:] * dz**2
+    # modify second index, because of ghost cell layer before the inlet
+    # the east and west neighbours are left alone because they're handled in the source term later
+    C["N"][:,1] = C["N"][:,1] + C["S"][:,1]
+    C["Q"][:,1] = C["Q"][:,1] + 2 * values * dz * C["S"][:,1]
+    C["S"][:,1] = 0
 
-    Qr[2:,:] = bodyforce_r[2:,:] * dz**2 * dr**2
+    # add flag to dict to specify BC
+    C["inletBC"] = "Neumann"
 
-    # implement dirichlet condition at r = 0 for theta velocity; 
-    # Neumann is satisfied automatically
-    Cr_P[1,:] = 1; Qr[1,:] = 0
-    Cr_N[1,:] = 0; Cr_S[1,:] = 0
-    Cr_E[1,:] = 0; Cr_W[1,:] = 0
+    return C
 
-    # z-direction
-    Cz_P[2:,:] = 2 * viscosity[2:,:] * (dr**2+dz**2)
-
-    Cz_N[2:,:] =  1/2*dz*dr**2 * u_z[2:,:] - viscosity[2:,:] * dr**2
-    Cz_S[2:,:] = -1/2*dz*dr**2 * u_z[2:,:] - viscosity[2:,:] * dr**2
-
-    Cz_E[2:,:] = -1/2*viscosity[2:,:]*dz**2*dr/r[2:,None] - viscosity[2:,:] * dz**2
-    Cz_W[2:,:] =  1/2*viscosity[2:,:]*dz**2*dr/r[2:,None] - viscosity[2:,:] * dz**2
-
-    Qz[2:,:] = -dr**2*dz**2/density * dP_z[2:,:] + dr**2*dz**2*bodyforce_z[2:,:]
-
-    return np.array([Cr_P,Cr_N,Cr_S,Cr_E,Cr_W,Qr]), np.array([Cz_P,Cz_N,Cz_S,Cz_E,Cz_W,Qz])
-
-def wallDirichletBC(Cr, Cz, u_r_wall, u_z_wall):
+def outletNeumannBC(
+        C, values, dz
+        ):
     
-    Cr[1:5,-1,:] = 0
-    Cr[0,-1,:] = 1
-    Cr[5,-1,:] = u_r_wall
+    # modify second to last index, because of ghost cell layer after the outlet
+    # the east and west neighbours are left alone because they're handled in the source term later
+    C["S"][:,-2] = C["S"][:,-2] + C["N"][:,-2]
+    C["Q"][:,-2] = C["Q"][:,-2] - 2 * values * dz * C["N"][:,-2]
+    C["N"][:,-2] = 0
+
+    # add flag to dict to specify BC
+    C["outletBC"] = "Neumann"
+
+    return C
+
+
+def solve_w( 
+        r, dr, dz, guess_w, # w is the axial velocity, for convective terms
+        dynamicviscosity, density, bodyforce, dP, dimensions,
+        sweepdirection = "r", convergence = 1e-3, 
+        miniterations = 100, maxiterations = 10000
+        ):
     
-    Cz[1:5,-1,:] = 0
-    Cz[0,-1,:] = 1
-    Cz[5,-1,:] = u_z_wall
-
-    return Cr, Cz
-
-def wallNeumannBC(Cr, Cz, dgrid, du_r_wall, du_z_wall):
-
-    Cr[:,-2,:] = 0
-    Cr[3,-2,:] = 1
-    Cr[4,-2,:] = -1
-    Cr[5,-2,:] = 2 * dgrid[0] * du_r_wall
-
-    Cz[:,-2,:] = 0
-    Cz[3,-2,:] = 1
-    Cz[4,-2,:] = -1
-    Cz[5,-2,:] = 2 * dgrid[0] * du_z_wall
-
-    return Cr, Cz
-
-def inletDirichletBC(Cr, Cz, u_r_inlet, u_z_inlet):
-
-    Cr[1:5,:,1] = 0
-    Cr[0,:,1] = 1
-    Cr[5,:,1] = u_r_inlet
     
-    Cz[1:5,:,1] = 0
-    Cz[0,:,1] = 1
-    Cz[5,:,1] = u_z_inlet
+    previous_w = guess_w
+    maxchange = 1
+    iteration = 0
+    solution = np.zeros_like(guess_w)
+    Q = np.zeros_like(guess_w)
 
-    return Cr, Cz
+    while (iteration <= miniterations) or (maxchange > convergence and (iteration <= maxiterations)):
+        
+        # calculate coefficients, we have to do this every iteration because of the convection
+        C = build_matrix_w(r, dr, dz, previous_w, dynamicviscosity, density, bodyforce, dP, dimensions)
 
-def outletNeumannBC(Cr, Cz, dgrid, du_r_outlet, du_z_outlet):
+        match sweepdirection:
+        
+            case "r": 
 
-    Cr[:,:,-2] = 0
-    Cr[1,:,-2] = 1
-    Cr[2,:,-2] = -1
-    Cr[5,:,-2] = 2 * dgrid[1] * du_r_outlet
+                # unpack coefficients
+                a = C["S"][:,1:]; b = C["P"]; c = C["N"][:,:-1]
 
-    Cz[:,:,-2] = 0
-    Cz[1,:,-2] = 1
-    Cz[2,:,-2] = -1
-    Cz[5,:,-2] = 2 * dgrid[1] * du_z_outlet
+                # modify source term to take east and west neighbours
+                Q[1:-1,:] = C["Q"][1:-1,:] - C["E"][1:-1,:] * previous_w[2:,:] - C["W"][1:-1,:] * previous_w[:-2,:]
 
-    return Cr, Cz
+                for i in range(1, dimensions[0] - 1):
+                    solution[i] = TDMAsolver( a[i,:], b[i,:], c[i,:], Q[i,:] )
+
+            case "z": 
+
+                # unpack coefficients
+                a = C["W"][1:,:]; b = C["P"]; c = C["E"][:-1,:]
+
+                # modify source term to take north and south neighbours
+                Q[:,1:-1] = C["Q"][:,1:-1] - C["N"][:,1:-1] * previous_w[:,2:] - C["S"][:,1:-1] * previous_w[:,:-2]
+
+                for i in range(1, dimensions[1] - 1):
+                    solution[:,i] = TDMAsolver( a[:,i], b[:,i], c[:,i], Q[:,i] )
+
+            case _:
+                raise ValueError("sweepdirection must be 'r' or 'z'")
+            
+        maxchange = np.max( solution - previous_w )
+        previous_w = solution
+        iteration += 1
+        
+    if iteration > maxiterations:
+        print("Exceeded maximum number of iterations") 
+    elif iteration < miniterations:
+        print("Something must have really gone wrong")
+    else: 
+        print("Converged in ", iteration, " iterations")
+
+    return solution
+
+def solve_v( 
+        r, dr, dz, v, w, # w is the axial velocity, for convective terms
+        dynamicviscosity, density, bodyforce, dimensions,
+        sweepdirection = "r", convergence = 1e-3, 
+        miniterations = 100, maxiterations = 10000
+        ):
+
+    # calculate coefficients. Here, we don't need to do it every iteration because w is not modified anymore
+    C = build_matrix_v(r, dr, dz, w, dynamicviscosity, density, bodyforce, dimensions)
+
+    # unpack coefficients
+    a = C["S"][:,1:]; b = C["P"]; c = C["N"][:,:-1]    
+    previous_v = v
+    maxchange = 1
+    iteration = 0
+    solution = np.zeros_like(v)
+    Q = np.zeros_like(v)
+
+    while (iteration <= miniterations) or (maxchange > convergence and (iteration <= maxiterations)):
+
+        match sweepdirection:
+            
+            case "r": 
+
+                # modify source term to take east and west neighbours
+                Q[1:-1,:] = C["Q"][1:-1,:] - C["E"][1:-1,:] * previous_v[2:,:] - C["W"][1:-1,:] * previous_v[:-2,:]
+
+                for i in range(1, dimensions[0] - 1):
+                    solution[i] = TDMAsolver( a[i,:], b[i,:], c[i,:], Q[i,:] )
+
+            case "z": 
+
+                # modify source term to take north and south neighbours
+                Q[:,1:-1] = C["Q"][:,1:-1] - C["N"][:,1:-1] * previous_v[:,2:] - C["S"][:,1:-1] * previous_v[:,:-2]
+
+                for i in range(1, dimensions[1] - 1):
+                    solution[:,i] = TDMAsolver( a[:,i], b[:,i], c[:,i], Q[:,i] )
+
+            case _:
+                raise ValueError("sweepdirection must be 'r' or 'z'")
+        
+        maxchange = np.max( solution - previous_v )
+        previous_v = solution
+        iteration += 1
+
+    if iteration > maxiterations:
+        print("Exceeded maximum number of iterations") 
+    elif iteration < miniterations:
+        print("Something must have really gone wrong")
+    else: 
+        print("Converged in ", iteration, " iterations")
+
+    return solution
+
+
+def linebylineTDMA( 
+        C, u, dimensions, sweepdirection = "r", convergence = 1e-3, maxiterations = 1000 
+        ):
+    
+    Q = np.zeros_like(C["Q"])
+
+    # solve in given sweep direction
+    match sweepdirection:
+        
+        case "r": 
+
+            # solve iteratively without ghost cells
+            previous_u = u
+            maxchange = 1
+            iteration = 0
+            solution = np.zeros_like(u)
+
+            while maxchange > convergence and iteration < maxiterations:
+
+                # unpack coefficients
+                a = C["S"][:,1:]; b = C["P"]; c = C["N"][:,:-1]
+
+                # modified source term
+                Q[1:-1,:] = C["Q"][1:-1,:] - C["E"][1:-1,:] * previous_u[2:,:] - C["W"][1:-1,:] * previous_u[:-2,:]
+
+                for i in range(1, dimensions[0] - 1):
+                    solution[i] = TDMAsolver( a[i,:], b[i,:], c[i,:], Q[i,:] )
+
+                maxchange = np.max( solution - previous_u )
+                previous_u = solution
+                iteration += 1
+
+            print("converged or too many iterations")
+
+
+
+
+        case "z": 
+
+            a = C["W"]; b = C["P"]; c = C["E"]
+
+            Q[:,1:-1] = C["Q"][:,1:-1] - C["N"][:,1:-1] * u[:,2:] - C["S"][:,1:-1] * u[:,:-2]
+        
+        case _:
+            raise ValueError("sweepdirection must be 'r' or 'z'")
+        
+
+    return solution
+        
+    
 
 def solve( Cr, Cz, u_r, u_z, dimensions, 
         convergence = 1e-3, maxiterations = 1000 
@@ -213,6 +410,9 @@ def solve( Cr, Cz, u_r, u_z, dimensions,
 
     return solution_r, solution_z
 
+from numba import jit, f8
+## Tri Diagonal Matrix Algorithm(a.k.a Thomas algorithm) solver
+@jit(f8[:] (f8[:],f8[:],f8[:],f8[:] ), forceobj = True)
 def TDMAsolver(a, b, c, d):
     '''
     TDMA solver, a b c d can be NumPy array type or Python list type.
