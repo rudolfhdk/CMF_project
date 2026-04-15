@@ -287,6 +287,9 @@ def solve_eastwest( Cr, Cz, u_r, u_z, dimensions,
 
     return solution_r, solution_z
 
+from numba import jit, f8
+## Tri Diagonal Matrix Algorithm(a.k.a Thomas algorithm) solver
+@jit(f8[:] (f8[:],f8[:],f8[:],f8[:] ))
 def TDMAsolver(a, b, c, d):
     '''
     TDMA solver, a b c d can be NumPy array type or Python list type.
