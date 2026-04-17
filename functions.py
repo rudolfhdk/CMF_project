@@ -5,21 +5,78 @@ Contains functions used in the simulation.
 import numpy as np
 from tqdm import tqdm
 
-def generate_pipe_mesh( 
+def generate_mesh( 
         size_r, boundary_r, size_z, upperboundary_z, lowerboundary_z = 0 
         ):
 
     # uniform grid, with ghost cells
-    dr = boundary_r/(size_r-1)
-    r = np.linspace(-dr, boundary_r+dr, size_r+2)
-    r += dr/2 # avoid singularity at r = 0
+    dr = boundary_r/(size_r-1/2)
+    r = np.arange(-dr/2, boundary_r + 2*dr, dr)
 
     dz = (upperboundary_z-lowerboundary_z)/size_z
     z = np.linspace( lowerboundary_z-dz, upperboundary_z+dz, size_z+2 )
 
-    rr,zz = np.meshgrid(r[1:-1], z[1:-1], sparse=False, indexing="ij")
+    rr, zz = np.meshgrid(r, z, sparse=False, indexing="ij")
 
-    return r, z, np.array([rr, zz], dtype = object), np.array([dr, dz], dtype=object)
+    # re-ordering positions for legibility
+    rP = rr[1:-1,1:-1]
+    rE = rr[2:  ,1:-1]; rW = rr[ :-2,1:-1]
+    # rN = rr[1:-1,2:  ]; rS = rr[1:-1, :-2]
+
+    zP = zz[1:-1,1:-1]
+    # zE = zz[2:  ,1:-1]; zW = zz[ :-2,1:-1]
+    zN = zz[1:-1,2:  ]; zS = zz[1:-1, :-2]
+
+    # calculate positions of faces
+    # (positions given at center of cells W, P, E, etc.,
+    # e.g., re is halfway between rE and rP)
+    re = ( rE + rP )/2; rw = ( rP + rW )/2
+    zn = ( zN + zP )/2; zs = ( zP + zS )/2
+
+    rcell = ( rP, rE, re, rW, rw )
+    zcell = ( zP, zN, zn, zS, zs )
+
+    return rr, zz, rcell, zcell
+
+def build_matrix(
+        rcell: tuple, zcell: tuple, w, mP, m_ew, m_ns, rho, g
+        ):
+
+    ( rP, rE, re, rW, rw ) = rcell
+    ( zP, zN, zn, zS, zs ) = zcell
+
+    # calculate axial velocity at faces, using CDS
+    wn = ( w[:,2:  ] + w[:,1:-1] )/2
+    ws = ( w[:,1:-1] + w[:, :-2] )/2
+
+    # re-ordering viscosity for readability
+    # (assumes staggered grid for viscosity mu)
+    me = m_ew[1:,:]; mw = m_ew[:-1,:]
+    mn = m_ns[:,1:]; ms = m_ns[:,:-1]
+
+    # calculating convective fluxes 
+    Fn = rho * (re**2 - rw**2)/2 * wn
+    Fs = rho * (re**2 - rw**2)/2 * ws
+
+    # calculating diffusive fluxes
+    De = (zn - zs)/(rE - rP) * me * re
+    Dw = (zn - zs)/(rP - rW) * mw * rw
+
+    Dn = (re**2 - rw**2)/2 * mn/(zN - zP)
+    Ds = (re**2 - rw**2)/2 * ms/(zP - zS)    
+
+    # calculating coefficients of linearised problem
+    q = g * (re**2 - rw**2)/2 * (zn - zs)
+
+    aE = -De; aW = -Dw 
+    # upwinding scheme used here
+    aN = -Dn - np.maximum( -Fn/2, np.zeros_like(Fn) )
+    aS = -Ds - np.maximum(  Fs/2, np.zeros_like(Fs) )
+    # aP has an extra source term dependent on vP due to geometry
+    aP = - (aE + aW + aN + aS) + mP/rP**2 * (re**2 - rw**2)/2 * (zn - zs)
+
+    return (aP, aE, aW, aN, aS, q)
+
 
 def build_matrix_v(
         r, dr, dz, w, # w is the axial velocity, for convective terms
@@ -38,11 +95,11 @@ def build_matrix_v(
     QP = CP.copy()
 
     # compute coefficients for discretisation
-    CP = nu * ( 2 * (dz**2 + dr**2) + (dr**2 * dz**2)/r**2 )
+    CP = nu * ( 2 * (dz**2 + dr**2) + (dr**2 * dz**2)/r[:,None]**2 )
     CN =   (dz * dr**2/2) * w - nu * dr**2
     CS = - (dz * dr**2/2) * w - nu * dr**2
-    CE = - dz**2 * nu * (1 + dr/(2*r))
-    CW = - dz**2 * nu * (1 - dr/(2*r))
+    CE = - dz**2 * nu * (1 + dr/(2*r[:,None]))
+    CW = - dz**2 * nu * (1 - dr/(2*r[:,None]))
     QP = bodyforce * dr**2 * dz**2
 
     # special case at first grid point bordering the axis
@@ -79,8 +136,8 @@ def build_matrix_w(
     CP = nu * 2 * (dz**2 + dr**2)
     CN =   (dz * dr**2/2) * w - nu * dr**2
     CS = - (dz * dr**2/2) * w - nu * dr**2
-    CE = - dz**2 * nu * (1 + dr/(2*r))
-    CW = - dz**2 * nu * (1 - dr/(2*r))
+    CE = - dz**2 * nu * (1 + dr/(2*r[:,None]))
+    CW = - dz**2 * nu * (1 - dr/(2*r[:,None]))
     QP = (bodyforce - dP/density) * dr**2 * dz**2
 
     # special case at first grid point bordering the axis
@@ -181,10 +238,46 @@ def outletNeumannBC(
 
     return C
 
+def applyBCs(
+        C, dz, inletBC, inletvalues , 
+        outletBC, outletvalues,
+        wallBC, wallvalues
+        ):
+    
+    # inlet
+    match inletBC:
+        case "Dirichlet":
+            C = inletDirichletBC(C, inletvalues)
+        case "Neumann":
+            C = inletNeumannBC(C, inletvalues, dz)
+        case _:
+            raise ValueError("Invalid inlet BC name, must be 'Neumann' or 'Dirichlet'")
+    # outlet
+    match outletBC:
+        case "Dirichlet":
+            C = outletDirichletBC(C, outletvalues)
+        case "Neumann":
+            C = outletNeumannBC(C, outletvalues, dz)
+        case _:
+            raise ValueError("Invalid outlet BC name, must be 'Neumann' or 'Dirichlet'")
+    # wall
+    match wallBC:
+        case "Dirichlet":
+            C = wallDirichletBC(C, wallvalues)
+        case "Neumann":
+            C = wallNeumannBC(C, wallvalues, dz)
+        case _:
+            raise ValueError("Invalid wall BC name, must be 'Neumann' or 'Dirichlet'")
+        
+    return C
+            
 
 def solve_w( 
         r, dr, dz, guess_w, # w is the axial velocity, for convective terms
         dynamicviscosity, density, bodyforce, dP, dimensions,
+        inletBC = "Dirichlet", inletvalues = 1, 
+        outletBC = "Neumann", outletvalues = 0,
+        wallBC = "Dirichlet", wallvalues = 0,
         sweepdirection = "r", convergence = 1e-3, 
         miniterations = 100, maxiterations = 10000
         ):
@@ -200,6 +293,8 @@ def solve_w(
         
         # calculate coefficients, we have to do this every iteration because of the convection
         C = build_matrix_w(r, dr, dz, previous_w, dynamicviscosity, density, bodyforce, dP, dimensions)
+        
+        C = applyBCs(C, dz, inletBC, inletvalues, outletBC, outletvalues, wallBC, wallvalues)
 
         match sweepdirection:
         
@@ -227,8 +322,8 @@ def solve_w(
 
             case _:
                 raise ValueError("sweepdirection must be 'r' or 'z'")
-            
-        maxchange = np.max( solution - previous_w )
+
+        maxchange = np.max(np.abs( solution - previous_w ))
         previous_w = solution
         iteration += 1
         
@@ -244,12 +339,17 @@ def solve_w(
 def solve_v( 
         r, dr, dz, v, w, # w is the axial velocity, for convective terms
         dynamicviscosity, density, bodyforce, dimensions,
+        inletBC = "Dirichlet", inletvalues = 1, 
+        outletBC = "Neumann", outletvalues = 0,
+        wallBC = "Dirichlet", wallvalues = 0,
         sweepdirection = "r", convergence = 1e-3, 
         miniterations = 100, maxiterations = 10000
         ):
 
     # calculate coefficients. Here, we don't need to do it every iteration because w is not modified anymore
     C = build_matrix_v(r, dr, dz, w, dynamicviscosity, density, bodyforce, dimensions)
+    
+    C = applyBCs(C, dz, inletBC, inletvalues, outletBC, outletvalues, wallBC, wallvalues)
 
     # unpack coefficients
     a = C["S"][:,1:]; b = C["P"]; c = C["N"][:,:-1]    
@@ -282,7 +382,7 @@ def solve_v(
             case _:
                 raise ValueError("sweepdirection must be 'r' or 'z'")
         
-        maxchange = np.max( solution - previous_v )
+        maxchange = np.max(np.abs( solution - previous_v ))
         previous_v = solution
         iteration += 1
 
@@ -296,7 +396,7 @@ def solve_v(
     return solution
 
 
-def linebylineTDMA( 
+def _linebylineTDMA( 
         C, u, dimensions, sweepdirection = "r", convergence = 1e-3, maxiterations = 1000 
         ):
     
@@ -347,7 +447,7 @@ def linebylineTDMA(
         
     
 
-def solve( Cr, Cz, u_r, u_z, dimensions, 
+def _solve( Cr, Cz, u_r, u_z, dimensions, 
         convergence = 1e-3, maxiterations = 1000 
         ): 
     """
