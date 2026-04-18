@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-def plot_velocity_heatmap(r, z, velocity_component, title="Velocity Heatmap", cmap="viridis"):
+def plot_velocity_heatmap(r, z, velocity, title="Velocity Heatmap", cmap="turbo"):
     """
     Create a heatmap of velocity component in r-z plane.
     
@@ -17,7 +17,7 @@ def plot_velocity_heatmap(r, z, velocity_component, title="Velocity Heatmap", cm
         cmap: Colormap to use (default: 'viridis')
     """
     fig, ax = plt.subplots(figsize=(10, 6))
-    im = ax.contourf(r, z, velocity_component, levels=20, cmap=cmap)
+    im = ax.contourf(r, z, velocity, levels=20, cmap=cmap)
     
     ax.set_xlabel("r")
     ax.set_ylabel("z")
@@ -25,6 +25,5 @@ def plot_velocity_heatmap(r, z, velocity_component, title="Velocity Heatmap", cm
     
     cbar = plt.colorbar(im, ax=ax)
     cbar.set_label("Velocity")
-    
-    plt.tight_layout()
-    plt.show()
+
+    return fig, ax
