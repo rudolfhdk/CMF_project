@@ -18,22 +18,22 @@ def TDMAsolver(a, b, c, d):
     nf = len(d) # number of equations
     ac, bc, cc, dc = map(np.array, (a, b, c, d)) # copy arrays
     for it in range(1, nf):
-        mc = ac[it-1]/bc[it-1]
+        mc = ac[(it-1)]/bc[(it-1)]
         # print(it, bc[it])
-        bc[it] = bc[it] - mc*cc[it-1] 
-        dc[it] = dc[it] - mc*dc[it-1]
+        bc[it] = bc[it] - mc*cc[(it-1)] 
+        dc[it] = dc[it] - mc*dc[(it-1)]
         	    
     xc = bc
-    xc[-1] = dc[-1]/bc[-1]
+    xc[(-1)] = dc[(-1)]/bc[(-1)]
 
     for il in range(nf-2, -1, -1):
-        xc[il] = (dc[il]-cc[il]*xc[il+1])/bc[il]
+        xc[il] = (dc[il]-cc[il]*xc[(il+1)])/bc[il]
 
     return xc
 
 # my code
 def generate_mesh( 
-        N_r, boundary_r, N_z, boundary_z
+        N_r, boundary_r, N_z, boundary_z, rgridtype = "avoidr=0"
         ):
     """
     Generates a pipe mesh (see notebook + markdown).
@@ -60,12 +60,18 @@ def generate_mesh(
         Tuple of arrays of unit cell and neighbour z-positions.
         (zP, zE, ze, zW, zw)
     """
+    match rgridtype:
+        case "avoidr=0":
+            # uniform grid, with ghost cells, avoiding r = 0
+            dr = boundary_r/(N_r-3/2)
+            # r = np.arange(-dr/2, boundary_r + 2*dr, dr)
+            r = np.linspace(-3*dr/2, boundary_r+dr, N_r+3)
+        case "withr=0":
+            # uniform grid with ghost cells
+            dr = boundary_r/(N_r-1)
+            r = np.linspace(-dr, boundary_r+dr, N_r+2)
 
-    # uniform grid, with ghost cells
-    dr = boundary_r/(N_r-1/2)
-    r = np.arange(-dr/2, boundary_r + 2*dr, dr)
-
-    dz = (boundary_z)/N_z
+    dz = (boundary_z)/(N_z-1)
     z = np.linspace( -dz, boundary_z+dz, N_z+2 )
 
     rr, zz = np.meshgrid(r, z, sparse=False, indexing="ij")
@@ -91,7 +97,7 @@ def generate_mesh(
     return rr, zz, rcell, zcell
 
 def build_matrix_v(
-        rcell: tuple, zcell: tuple, w, mP, m_ew, m_ns, g, rho = 1e3
+        rcell: tuple, zcell: tuple, v, w, mP, m_ew, m_ns, g, rho = 1e3, rgridtype = "avoidr=0"
         ):
     """
     Calculates the coefficients of the discretised problem 
@@ -129,6 +135,9 @@ def build_matrix_v(
     wn = ( w[1:-1,2:  ] + w[1:-1,1:-1] )/2
     ws = ( w[1:-1,1:-1] + w[1:-1, :-2] )/2
 
+    # velocity for source terms
+    vP = v[1:-1,1:-1]
+    
     # re-ordering viscosity for readability
     # (assumes staggered grid for viscosity mu)
     me = m_ew[1:,:]; mw = m_ew[:-1,:]
@@ -146,16 +155,45 @@ def build_matrix_v(
     Ds = (re**2 - rw**2)/2 * ms/(zP - zS)    
 
     # calculating coefficients of linearised problem
-    q = g * (re**2 - rw**2)/2 * (zn - zs)
-
     aE = -De; aW = -Dw 
     # upwinding scheme used here
-    aN = -Dn - np.maximum( -Fn/2, np.zeros_like(Fn) )
-    aS = -Ds - np.maximum(  Fs/2, np.zeros_like(Fs) )
-    # aP has an extra source term dependent on vP due to geometry
-    aP = - (aE + aW + aN + aS) + mP/rP**2 * (re**2 - rw**2)/2 * (zn - zs)
+    aN = (-Dn - np.maximum( -Fn/2, np.zeros_like(Fn) ))
+    aS = (-Ds - np.maximum(  Fs/2, np.zeros_like(Fs) ))
+
+    match rgridtype:
+        case "avoidr=0":
+            aP = - (aN + aS + aE + aW) \
+                 #+ mP/rP**2 * (re**2 - rw**2)/2 * (zn - zs)
+            q = g * (re**2 - rw**2)/2 * (zn - zs) \
+                - mP/rP**2 * (re**2 - rw**2)/2 * (zn - zs) * vP
+        case "withr=0":
+            aP = np.zeros_like(aN)
+            q = np.zeros_like(aN)
+            aP[0,:] = 1
+            aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) \
+                #+ mP[1:,:]/rP[1:,:]**2 * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
+            q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
+                - mP[1:,:]/rP[1:,:]**2 * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
 
     return (aP, aE, aW, aN, aS, q)
+
+def axisNeumannBC(
+        acell
+        ):
+    ( aP, aE, aW, aN, aS, q ) = acell
+
+    aS_new = aS.copy(); aN_new = aN.copy(); aP_new = aP.copy()
+    aW_new = aW.copy(); aE_new = aE.copy(); q_new = q.copy()
+    
+    aP_new[1,:] =  np.ones_like(aP[1,:])
+    aE_new[1,:] = -np.ones_like(aE[1,:]); 
+    aW_new[1,:] =  np.zeros_like(aW_new[1,:])
+    aS_new[1,:] =  np.zeros_like(aN[1,:]); aS_new[1,:] = np.zeros_like(aS_new[1,:])
+    q_new [1,:] =  0
+
+    newacell = (aP_new, aE_new, aW_new, aN_new, aS_new, q_new)
+
+    return newacell
 
 def wallDirichletBC(
         acell, values
@@ -222,12 +260,55 @@ def wallNeumannBC(
     ( aP, aE, aW, aN, aS, q ) = acell
 
     aW_new = aW.copy(); aE_new = aE.copy(); q_new = q.copy()
+    aS_new = aS.copy(); aN_new = aN.copy(); aP_new = aP.copy()
 
     aW_new[-1,:] = aW[-1,:] + aE[-1,:]
     q_new [-1,:] = values - ( (rE-rW)*aE )[-1,:]
     aE_new[-1,:] = np.zeros_like(aE[-1,:])
+    aN_new[-1,:] = np.zeros_like(aN[-1,:]); aS_new[-1,:] = np.zeros_like(aS[-1,:])
 
-    newacell = (aP, aE_new, aW_new, aN, aS, q_new)
+    newacell = (aP_new, aE_new, aW_new, aN_new, aS_new, q_new)
+
+    return newacell
+
+def wallNeumannBC2(
+        acell, values, rcell
+        ):
+    """
+    Modifies the coefficients such that the pipe wall satisfies a Neumann BC,
+    so for quantity x, enforces dx/dr(r=wall,z) = f(z).
+
+    Params:
+    acell : tuple of arrays (6)x[N_r]x[N_z]
+        Coefficients of the discretised problem at the 
+        center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    values : array [N_r]
+        Value at the wall for the Neumann BC, so f(z)
+    zcell : tuple of arrays (5)x[N_r]x[N_z]
+        Tuple of arrays of unit cell and neighbour z-positions.
+        (zP, zE, ze, zW, zw)
+
+    Returns:
+    tuple of arrays (6)x[N_r]x[N_z]
+        Updated coefficients of the discretised problem at the 
+        center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    """
+
+    ( rP, rE, re, rW, rw ) = rcell
+    ( aP, aE, aW, aN, aS, q ) = acell
+
+    aW_new = aW.copy(); aE_new = aE.copy(); q_new = q.copy()
+    aS_new = aS.copy(); aN_new = aN.copy(); aP_new = aP.copy()
+
+    aW_new[-1,:] = -1
+    aP_new[-1,:] = 1
+    q_new [-1,:] = values * ( (rP[-1,:]-rW[-1,:]) )
+    aE_new[-1,:] = np.zeros_like(aE[-1,:])
+    aN_new[-1,:] = np.zeros_like(aN[-1,:]); aS_new[-1,:] = np.zeros_like(aS[-1,:])
+
+    newacell = (aP_new, aE_new, aW_new, aN_new, aS_new, q_new)
 
     return newacell
 
@@ -333,12 +414,55 @@ def inletNeumannBC(
     ( aP, aE, aW, aN, aS, q ) = acell
 
     aS_new = aS.copy(); aN_new = aN.copy(); q_new = q.copy()
+    aW_new = aW.copy(); aE_new = aE.copy(); aP_new = aP.copy()
 
     aN_new[:,0] = aS[:,0] + aN[:,0]
-    q_new [:,0] = values + ( (zN-zS)*aS )[:,0]
+    q_new [:,0] = values + ( (zN[:,0]-zS[:,0])*aS[:,0] )
     aS_new[:,0] = np.zeros_like(aS[:,0])
+    # aE_new[:,0] = np.zeros_like(aE[:,0]); aW_new[:,0] = np.zeros_like(aW[:,0])
 
-    newacell = (aP, aE, aW, aN_new, aS_new, q_new)
+    newacell = (aP_new, aE_new, aW_new, aN_new, aS_new, q_new)
+
+    return newacell
+
+def inletNeumannBC2(
+        acell, values, zcell
+        ):
+    """
+    Modifies the coefficients such that the pipe inlet satisfies a Neumann BC,
+    so for quantity x, enforces dx/dz(r,z=inlet) = f(r).
+
+    Params:
+    acell : tuple of arrays (6)x[N_r]x[N_z]
+        Coefficients of the discretised problem at the 
+        center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    values : array [N_r]
+        Value at the inlet for the Neumann BC, so f(r)
+    zcell : tuple of arrays (5)x[N_r]x[N_z]
+        Tuple of arrays of unit cell and neighbour z-positions.
+        (zP, zE, ze, zW, zw)
+
+    Returns:
+    tuple of arrays (6)x[N_r]x[N_z]
+        Updated coefficients of the discretised problem at the 
+        center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    """
+    ( zP, zN, zn, zS, zs ) = zcell
+    ( aP, aE, aW, aN, aS, q ) = acell
+
+    aS_new = aS.copy(); aN_new = aN.copy(); q_new = q.copy()
+    aW_new = aW.copy(); aE_new = aE.copy(); aP_new = aP.copy()
+
+    aP_new[:,0] = -np.ones_like(aS[:,0])
+    aN_new[:,0] =  np.ones_like(aS[:,0])
+    q_new [:,0] = values * ( (zN[:,0]-zP[:,0]) )
+    aS_new[:,0] = np.zeros_like(aS[:,0])
+    aE_new[:,0] = np.zeros_like(aE[:,0]); aW_new[:,0] = np.zeros_like(aW[:,0])
+    
+
+    newacell = (aP_new, aE_new, aW_new, aN_new, aS_new, q_new)
 
     return newacell
 
@@ -371,12 +495,57 @@ def outletNeumannBC(
     ( aP, aE, aW, aN, aS, q ) = acell
 
     aS_new = aS.copy(); aN_new = aN.copy(); q_new = q.copy()
+    aW_new = aW.copy(); aE_new = aE.copy()
 
     aS_new[:,-1] = aN[:,-1] + aS[:,-1]
-    q_new [:,-1] = values - ( (zN-zS)*aN )[:,-1]
+    q_new [:,-1] = values - ( (zN[:,-1]-zS[:,-1])*aN[:,-1] )
     aN_new[:,-1] = np.zeros_like(aN[:,-1])
+    # aE_new[:,-1] = np.zeros_like(aE[:,-1]); aW_new[:,-1] = np.zeros_like(aW[:,-1])
+    
 
     newacell = (aP, aE, aW, aN_new, aS_new, q_new)
+
+    return newacell
+
+def outletNeumannBC2(
+        acell, values, zcell
+        ):
+    """
+    Modifies the coefficients such that the pipe outlet satisfies a Neumann BC,
+    so for quantity x, enforces dx/dz(r,z=outlet) = f(r).
+
+    Params:
+    acell : tuple of arrays (6)x[N_r]x[N_z]
+        Coefficients of the discretised problem at the 
+        center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    values : array [N_r]
+        Value at the inlet for the Neumann BC, so f(r)
+    zcell : tuple of arrays (5)x[N_r]x[N_z]
+        Tuple of arrays of unit cell and neighbour z-positions.
+        (zP, zE, ze, zW, zw)
+
+    Returns:
+    tuple of arrays (6)x[N_r]x[N_z]
+        Updated coefficients of the discretised problem at the 
+        center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    """
+
+    ( zP, zN, zn, zS, zs ) = zcell
+    ( aP, aE, aW, aN, aS, q ) = acell
+
+    aS_new = aS.copy(); aN_new = aN.copy(); q_new = q.copy()
+    aW_new = aW.copy(); aE_new = aE.copy(); aP_new = aP.copy()
+
+    aP_new[:,-1] = np.ones_like(aS[:,-1])
+    aS_new[:,-1] = -np.ones_like(aS[:,-1])
+    q_new [:,-1] = values * ( (zP[:,-1]-zS[:,-1]) )
+    aN_new[:,-1] = np.zeros_like(aN[:,-1])
+    aE_new[:,-1] = np.zeros_like(aE[:,-1]); aW_new[:,-1] = np.zeros_like(aW[:,-1])
+    
+
+    newacell = (aP_new, aE_new, aW_new, aN_new, aS_new, q_new)
 
     return newacell
 
@@ -384,7 +553,7 @@ def applyBCs(
         acell, rcell, zcell,
         inletBC:str, inletvalues,
         outletBC:str, outletvalues,
-        wallBC:str, wallvalues
+        wallBC:str, wallvalues, rgridtype = "avoidr=0"
         ):
     """
     Wrapper function that applies all BCs of your choosing at once.
@@ -447,8 +616,117 @@ def applyBCs(
             acell = outletNeumannBC(acell, outletvalues, zcell)
         case _:
             raise ValueError("Invalid outlet BC name, must be 'Neumann' or 'Dirichlet'")
-        
+    # apply Neumann BC around r = 0
+    acell = axisNeumannBC(acell)
+
     return acell
+
+def applyBCs2(
+        acell, rcell, zcell,
+        inletBC:str, inletvalues,
+        outletBC:str, outletvalues,
+        wallBC:str, wallvalues, rgridtype = "avoidr=0"
+        ):
+    """
+    Wrapper function that applies all BCs of your choosing at once.
+    
+    Params:
+    acell : tuple of arrays (6)x[N_r]x[N_z]
+        Coefficients of the discretised problem at the 
+        center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    rcell : tuple of arrays (5)x[N_r]x[N_z]
+        Tuple of arrays of unit cell and neighbour r-positions.
+        (rP, rE, re, rW, rw)
+    zcell : tuple of arrays (5)x[N_r]x[N_z]
+        Tuple of arrays of unit cell and neighbour z-positions.
+        (zP, zE, ze, zW, zw)
+    inletBC : str
+        Specify what kind of BC to apply at the inlet 
+        ("Dirichlet"; "Neumann")
+    inletvalues : array [N_r]
+        Value at the inlet for the BC, so f(r)
+    outletBC : str
+        Specify what kind of BC to apply at the outlet 
+        ("Dirichlet"; "Neumann")
+    outletvalues : array [N_r]
+        Value at the outlet for the BC, so f(r)
+    wallBC : str
+        Specify what kind of BC to apply at the wall 
+        ("Dirichlet"; "Neumann")
+    wallvalues : array [N_r]
+        Value at the wall for the BC, so f(z)
+
+    Returns:
+    tuple of arrays (6)x[N_r]x[N_z]
+        Updated coefficients of the discretised problem at the 
+        center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    """
+
+    # wall
+    match wallBC:
+        case "Dirichlet":
+            acell = wallDirichletBC(acell, wallvalues)
+        case "Neumann":
+            acell = wallNeumannBC(acell, wallvalues, rcell)
+        case _:
+            raise ValueError("Invalid wall BC name, must be 'Neumann' or 'Dirichlet'")
+    # inlet
+    match inletBC:
+        case "Dirichlet":
+            acell = inletDirichletBC(acell, inletvalues)
+        case "Neumann":
+            acell = inletNeumannBC2(acell, inletvalues, zcell)
+        case _:
+            raise ValueError("Invalid inlet BC name, must be 'Neumann' or 'Dirichlet'")
+    # outlet
+    match outletBC:
+        case "Dirichlet":
+            acell = outletDirichletBC(acell, outletvalues)
+        case "Neumann":
+            acell = outletNeumannBC2(acell, outletvalues, zcell)
+        case _:
+            raise ValueError("Invalid outlet BC name, must be 'Neumann' or 'Dirichlet'")
+    match rgridtype:
+        case "avoidr=0":
+            # apply Neumann BC around r = 0 if r = 0 is not part of the grid
+            acell = axisNeumannBC(acell)
+        case "withr=0":
+            donothing = True
+        case _:
+            raise ValueError("Invalid rgridtype, must be 'avoidr=0' or 'withr=0'")
+    
+    return acell
+
+def linebylineNumPy(
+        acell, previous_v, N_r, N_z, sweepdirection = "r"
+        ):
+
+    (aP, aE, aW, aN, aS, q) = acell
+    solution = previous_v.copy()
+
+    # solve line by line over sweep direction
+    match sweepdirection:
+        
+        case "r": 
+
+            for i in range(N_r):
+                A = np.diag(aS[i,:-1], k=-1) + np.diag(aP[i,:], k=0) + np.diag(aN[i,1:], k=1)
+                Q = q[i,:] - aE[i,:] * previous_v[(i+2),1:-1] - aW[i,:] * previous_v[i,1:-1]
+                solution[i,1:-1] = np.linalg.solve(A,Q)
+
+        case "z": 
+
+            for i in range(N_z):
+                A = np.diag(aW[:-1,i], k=-1) + np.diag(aP[:,i], k=0) + np.diag(aE[1:,i], k=1)
+                Q = q[:,i] - aN[:,i] * previous_v[1:-1,(i+2)] - aS[:,i] * previous_v[1:-1,i]
+                solution[1:-1,i] = np.linalg.solve(A,Q)
+
+        case _:
+            raise ValueError("sweepdirection must be 'r' or 'z'")
+
+    return solution
 
 def linebylineTDMA(
         acell, previous_v, N_r, N_z, sweepdirection = "r"
