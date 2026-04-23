@@ -33,7 +33,7 @@ def TDMAsolver(a, b, c, d):
 
 # my code
 def generate_mesh( 
-        N_r, boundary_r, N_z, boundary_z, rgridtype = "avoidr=0"
+        N_r, boundary_r, N_z, boundary_z, rgridtype = "withr=0"
         ):
     """
     Generates a pipe mesh (see notebook + markdown).
@@ -96,8 +96,8 @@ def generate_mesh(
 
     return rr, zz, rcell, zcell
 
-def build_matrix_v(
-        rcell: tuple, zcell: tuple, v, w, mP, m_ew, m_ns, g, rho = 1e3, rgridtype = "avoidr=0"
+def build_matrices(
+        rcell: tuple, zcell: tuple, u, v, w, mP, m_ew, m_ns, g, P, rho = 1e3, rgridtype = "withr=0"
         ):
     """
     Calculates the coefficients of the discretised problem 
@@ -110,55 +110,89 @@ def build_matrix_v(
     zcell : tuple of arrays (5)x[N_r]x[N_z]
         Tuple of arrays of unit cell and neighbour z-positions.
         (zP, zE, ze, zW, zw)
+    u : array [1+N_r+1]x[1+N_z+1]
+        Radial velocity at the center of each grid cell (including ghost cells)
+    v : array [1+N_r+1]x[1+N_z+1]
+        Angular velocity at the center of each grid cell (including ghost cells)
     w : array [1+N_r+1]x[1+N_z+1]
         Axial velocity at the center of each grid cell (including ghost cells)
     mP : array [N_r]x[N_z]
-        Viscosity at the center each grid cell (excluding ghost cells)
+        Dynamic viscosity at the center each grid cell (excluding ghost cells)
     m_ew : array [N_r+1]x[N_z]
-        Viscosity at the east-west faces between grid cells
+        Dynamic viscosity at the east-west faces between grid cells
     m_ns : array [N_r]x[N_z+1]
-        Viscosity at the north-south faces between grid cells
-    g : array [N_r]x[N_z]
-        Body force at the center of each grid cell (excluding ghost cells)
+        Dynamic viscosity at the north-south faces between grid cells
+    g : array 3x[N_r]x[N_z]
+        Body force at the center of each grid cell (excluding ghost cells).
+        Index 0 indicates the direction the body force acts in (gr, gtheta, gz)
+    P : array [N_r+1]x[N_z+1]
+        Pressure field at the locations of the faces (use staggered grid)
+    rho : float (default: 1e3)
+        Density of the liquid
 
     Returns:
     tuple of arrays (6)x[N_r]x[N_z]
-        Coefficients of the discretised problem at the 
-        center of each grid cell (excluding ghost cells)
+        Coefficients of the discretised problem for radial velocity u
+        at the center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    tuple of arrays (6)x[N_r]x[N_z]
+        Coefficients of the discretised problem for angular velocity v
+        at the center of each grid cell (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    tuple of arrays (6)x[N_r]x[N_z]
+        Coefficients of the discretised problem for axial velocity w
+        at the center of each grid cell (excluding ghost cells)
         (aP, aE, aW, aN, aS, q)
     """
 
     ( rP, rE, re, rW, rw ) = rcell
     ( zP, zN, zn, zS, zs ) = zcell
 
-    # calculate axial velocity at faces, using CDS
+    # pressure interpolation for now
+    Pe = ( P[2:  ,1:-1] + P[1:-1,1:-1] )/2
+    Pw = ( P[1:-1,1:-1] + P[:-2 ,1:-1] )/2
+    Pn = ( P[1:-1,2:  ] + P[1:-1,1:-1] )/2
+    Ps = ( P[1:-1,1:-1] + P[1:-1, :-2] )/2
+
+    # velocity for source terms
+    uP = u[1:-1,1:-1]
+    vP = v[1:-1,1:-1]
+    wP = w[1:-1,1:-1]
+
+    # interpolation for radial and axial velocities at convection faces
+    ue = ( u[2:  ,1:-1] + u[1:-1,1:-1] )/2
+    uw = ( u[1:-1,1:-1] + u[:-2 ,1:-1] )/2
     wn = ( w[1:-1,2:  ] + w[1:-1,1:-1] )/2
     ws = ( w[1:-1,1:-1] + w[1:-1, :-2] )/2
 
-    # velocity for source terms
-    vP = v[1:-1,1:-1]
-    
     # re-ordering viscosity for readability
     # (assumes staggered grid for viscosity mu)
     me = m_ew[1:,:]; mw = m_ew[:-1,:]
     mn = m_ns[:,1:]; ms = m_ns[:,:-1]
 
     # calculating convective fluxes 
+    Fe = rho * (zn - zs) * (re * ue)
+    Fw = rho * (zn - zs) * (rw * uw)
     Fn = rho * (re**2 - rw**2)/2 * wn
     Fs = rho * (re**2 - rw**2)/2 * ws
 
     # calculating diffusive fluxes
     De = (zn - zs)/(rE - rP) * me * re
     Dw = (zn - zs)/(rP - rW) * mw * rw
-
     Dn = (re**2 - rw**2)/2 * mn/(zN - zP)
     Ds = (re**2 - rw**2)/2 * ms/(zP - zS)    
 
-    # calculating coefficients of linearised problem
-    aE = -De; aW = -Dw 
-    # upwinding scheme used here
-    aN = (-Dn - np.maximum( -Fn/2, np.zeros_like(Fn) ))
-    aS = (-Ds - np.maximum(  Fs/2, np.zeros_like(Fs) ))
+    # calculating source terms
+    q_u = -(Pe-Pw)/(re-rw) + rho * (vP**2/rP + g[0] - mP*uP/rP**2)
+    q_v = rho * ( - (uP*vP)/rP + g[1] - mP*vP/rP**2 )
+    q_w = -(Pn-Ps)/(zn-zs) + rho * g[2]
+
+    # calculating coefficients for every velocity component
+    # hybrid scheme used here
+    aE = ( De + np.maximum(np.maximum(-Fe/2, np.zeros_like(Fe) ), (De-Fe/2)) )
+    aW = ( Dw + np.maximum(np.maximum( Fw/2, np.zeros_like(Fw) ), (Dw+Fw/2)) )
+    aN = ( Dn + np.maximum(np.maximum(-Fn/2, np.zeros_like(Fn) ), (Dn-Fn/2)) )
+    aS = ( Ds + np.maximum(np.maximum( Fs/2, np.zeros_like(Fs) ), (Ds+Fs/2)) )
 
     match rgridtype:
         case "avoidr=0":
@@ -172,7 +206,7 @@ def build_matrix_v(
             q[0,:] = g[0,:] * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:]) 
 
             # calculate the rest of the coefficients
-            aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) \
+            aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]+Fn[1:,:]-Fs[1:,:]) \
                 + mP[1:,:] * np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
             q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
                 # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
@@ -186,7 +220,7 @@ def build_matrix_v(
             aE[0,:] = 0; aW[0,:] = 0; aN[0,:] = 0; aS[0,:] = 0
 
             # calculate the rest of the coefficients
-            aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) \
+            aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]+Fn[1:,:]-Fs[1:,:]) \
                 + mP[1:,:] * np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
             q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
                 # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
@@ -615,7 +649,7 @@ def applyBCs(
         case "Dirichlet":
             acell = wallDirichletBC(acell, wallvalues)
         case "Neumann":
-            acell = wallNeumannBC(acell, wallvalues, rcell)
+            acell = wallNeumannBC2(acell, wallvalues, rcell)
         case _:
             raise ValueError("Invalid wall BC name, must be 'Neumann' or 'Dirichlet'")
     # inlet
