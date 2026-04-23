@@ -63,9 +63,9 @@ def generate_mesh(
     match rgridtype:
         case "avoidr=0":
             # uniform grid, with ghost cells, avoiding r = 0
-            dr = boundary_r/(N_r-3/2)
+            dr = boundary_r/(N_r-1/2)
             # r = np.arange(-dr/2, boundary_r + 2*dr, dr)
-            r = np.linspace(-3*dr/2, boundary_r+dr, N_r+3)
+            r = np.linspace(-1*dr/2, boundary_r+dr, N_r+2)
         case "withr=0":
             # uniform grid with ghost cells
             dr = boundary_r/(N_r-1)
@@ -162,18 +162,36 @@ def build_matrix_v(
 
     match rgridtype:
         case "avoidr=0":
-            aP = - (aN + aS + aE + aW) \
-                 #+ mP/rP**2 * (re**2 - rw**2)/2 * (zn - zs)
-            q = g * (re**2 - rw**2)/2 * (zn - zs) \
-                - mP/rP**2 * (re**2 - rw**2)/2 * (zn - zs) * vP
+            aP = np.zeros_like(aN)
+            q = np.zeros_like(aN)
+
+            # at r = dr/2 we only have flux going eastward, not westward
+            aW[0,:] = 0
+            aP[0,:] = - (aN[0,:] + aS[0,:] + aE[0,:] + aW[0,:]) \
+                + mP[0,:] * np.log(np.abs(re[0,:])) * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:])
+            q[0,:] = g[0,:] * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:]) 
+
+            # calculate the rest of the coefficients
+            aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) \
+                + mP[1:,:] * np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
+            q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
+                # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
+
         case "withr=0":
             aP = np.zeros_like(aN)
             q = np.zeros_like(aN)
+
+            # explicitly enforce v = 0 at r = 0
             aP[0,:] = 1
+            aE[0,:] = 0; aW[0,:] = 0; aN[0,:] = 0; aS[0,:] = 0
+
+            # calculate the rest of the coefficients
             aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) \
-                #+ mP[1:,:]/rP[1:,:]**2 * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
+                + mP[1:,:] * np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
             q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
-                - mP[1:,:]/rP[1:,:]**2 * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
+                # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
+            
+
 
     return (aP, aE, aW, aN, aS, q)
 
@@ -669,7 +687,7 @@ def applyBCs2(
         case "Dirichlet":
             acell = wallDirichletBC(acell, wallvalues)
         case "Neumann":
-            acell = wallNeumannBC(acell, wallvalues, rcell)
+            acell = wallNeumannBC2(acell, wallvalues, rcell)
         case _:
             raise ValueError("Invalid wall BC name, must be 'Neumann' or 'Dirichlet'")
     # inlet
