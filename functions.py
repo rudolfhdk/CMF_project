@@ -32,6 +32,40 @@ def TDMAsolver(a, b, c, d):
     return xc
 
 # my code
+def cartesianmesh(
+        N_x, boundary_x, N_y, boundary_y
+        ):
+    """
+    Generates a 2D rectangular mesh in cartesian coordinates.
+    """
+    dx = boundary_x/(N_x)
+    x = np.linspace(-dx/2, boundary_x+dx/2, N_x+2)
+    
+    dy = boundary_y/(N_y)
+    y = np.linspace(-dy/2, boundary_y+dy/2, N_y+2)
+    
+    xx, yy = np.meshgrid(x, y, sparse=False, indexing="ij")
+
+    # re-ordering positions for legibility
+    xP = xx[1:-1,1:-1]
+    xE = xx[2:  ,1:-1]; xW = xx[ :-2,1:-1]
+    # xN = xx[1:-1,2:  ]; xS = xx[1:-1, :-2]
+
+    yP = yy[1:-1,1:-1]
+    # yE = yy[2:  ,1:-1]; yW = yy[ :-2,1:-1]
+    yN = yy[1:-1,2:  ]; yS = yy[1:-1, :-2]
+
+    # calculate positions of faces
+    # (positions given at center of cells W, P, E, etc.,
+    # e.g., re is halfway between rE and rP)
+    xe = ( xE + xP )/2; xw = ( xP + xW )/2
+    yn = ( yN + yP )/2; ys = ( yP + yS )/2
+
+    xcell = ( xP, xE, xe, xW, xw )
+    ycell = ( yP, yN, yn, yS, ys )
+
+    return xx, yy, xcell, ycell
+
 def cylindricalmesh( 
         N_r, boundary_r, N_z, boundary_z, rgridtype = "interior"
         ):
@@ -76,8 +110,12 @@ def cylindricalmesh(
             dr = boundary_r/(N_r)
             r = np.linspace(-dr/2, boundary_r+dr/2, N_r+2)
 
-    dz = (boundary_z)/(N_z-1)
-    z = np.linspace( -dz, boundary_z+dz, N_z+2 )
+    if rgridtype == "interior":
+        dz = boundary_z/(N_z)
+        z = np.linspace(-dz/2, boundary_z+dz/2, N_z+2)
+    else:
+        dz = (boundary_z)/(N_z-1)
+        z = np.linspace( -dz, boundary_z+dz, N_z+2 )
 
     rr, zz = np.meshgrid(r, z, sparse=False, indexing="ij")
 
@@ -253,16 +291,16 @@ def sourceterms_cartesian(xcell, ycell, g, P, rho = 1e3):
         (yP, yN, yn, yS, ys)
     g : array [2]x[N_x]x[N_y]
         Body force at the center of each grid cell (excluding ghost cells).
-        Index 0 indicates the direction the body force acts in (gx, gy)
+        First index indicates the direction the body force acts in (gx, gy)
     P : array [1+N_x+1]x[1+N_y+1]
         Pressure field at the cell centers
     rho : float (default: 1e3)
         Density of the liquid
 
     Returns:
-    q : tuple of arrays (2)x[N_x]x[N_y]
+    q : array [2]x[N_x]x[N_y]
         Source terms for the velocity components (u,v)
-        (q_u, q_v)
+        [q_u, q_v]
     """
     
     ( xP, xE, xe, xW, xw ) = xcell
@@ -278,7 +316,7 @@ def sourceterms_cartesian(xcell, ycell, g, P, rho = 1e3):
     # calculating source terms
     q_u = V * ( -(Pe-Pw)/(xe-xw) + rho * g[0] )
     q_v = V * ( -(Pn-Ps)/(yn-ys) + rho * g[1] )
-    q = (q_u, q_v)
+    q = np.stack([q_u, q_v])
 
     return q
 
@@ -311,9 +349,9 @@ def sourceterms_cylindrical(rcell, zcell, u, v, w, mP, g, P, rho = 1e3):
         Density of the liquid
 
     Returns:
-    q : tuple of arrays (3)x[N_r]x[N_z]
+    q : array [3]x[N_r]x[N_z]
         Source terms for the velocity components (u,v,w)
-        (q_u, q_v, q_w)
+        [q_u, q_v, q_w]
     """
     
     ( rP, rE, re, rW, rw ) = rcell
@@ -343,12 +381,12 @@ def sourceterms_cylindrical(rcell, zcell, u, v, w, mP, g, P, rho = 1e3):
     # multiply by the volume
     q_u *= V; q_v *= V; q_w *= V
 
-    q = (q_u, q_v, q_w)
+    q = np.stack([q_u, q_v, q_w])
 
     return q
 
 def calculate_coefficients(
-        F, D
+        F, D, q
         ):
     """
     Calculates the finite volume coefficients for a quantity
@@ -362,10 +400,10 @@ def calculate_coefficients(
         (De, Dw, Dn, Ds)
 
     Returns:
-    tuple of arrays (5)x[N_r]x[N_z]
+    tuple of arrays (q)x[N_r]x[N_z]
         Finite volume coefficients at the center of each grid cell 
         (excluding ghost cells)
-        (aP, aE, aW, aN, aS)
+        (aP, aE, aW, aN, aS, q)
     """
 
     ( Fe, Fw, Fn, Fs ) = F
@@ -380,31 +418,100 @@ def calculate_coefficients(
 
     aP = (aE + aW + aN + aS) + (Fe - Fw + Fn - Fs)
 
-    return (aP, aE, aW, aN, aS)
+    return (aP, aE, aW, aN, aS, q)
 
-def zerovelocityatzeror(
-        rcell, acell, F, D, q
+# Boundary conditions
+def Dirichletwestface(
+        rcell, acell, F, D, index, values
         ):
-
+    
     ( rP, rE, re, rW, rw ) = rcell
     ( aP, aE, aW, aN, aS, q ) = acell
     ( Fe, Fw, Fn, Fs ) = F
     ( De, Dw, Dn, Ds ) = D
-    ( q_u, q_v, q_w ) = q
 
     # modify the coefficients like in Versteeg
-    sP = -( Dw[0,:] * ((rP-rW)/(rP-rw))[0,:] + np.maximum(Fw[0,:], np.zeros_like(Fw[0,:])) )
-    sU = -sP * 0
-    aW[0,:] = 0
-    aP[0,:] = (aE + aW + aN + aS)[0,:] + (Fe - Fw + Fn - Fs)[0,:] - sP
-    q_u[0,:] += sU
-    q_v[0,:] += sU
-    q_w[0,:] += sU
-    
-    q = (q_u, q_v, q_w)
+    sP = -( Dw[index,:] * ((rP-rW)/(rP-rw))[index,:] + np.maximum(Fw[index,:], np.zeros_like(Fw[index,:])) )
+    sU = -sP * values
+    aW[index,:] = 0
+    aP[index,:] = (aE + aW + aN + aS)[index,:] + (Fe - Fw + Fn - Fs)[index,:] - sP
+    for i in range(q.shape[0]):
+        q[i,index,:] += sU
 
     return (aP, aE, aW, aN, aS, q)
 
+def Dirichleteastface(
+        rcell, acell, F, D, index, values
+        ):
+    
+    ( rP, rE, re, rW, rw ) = rcell
+    ( aP, aE, aW, aN, aS, q ) = acell
+    ( Fe, Fw, Fn, Fs ) = F
+    ( De, Dw, Dn, Ds ) = D
+
+    # modify the coefficients like in Versteeg
+    sP = -( De[index,:] * ((rE-rP)/(re-rP))[index,:] + np.maximum(-Fe[index,:], np.zeros_like(Fe[index,:])) )
+    sU = -sP * values
+    aE[index,:] = 0
+    aP[index,:] = (aE + aW + aN + aS)[index,:] + (Fe - Fw + Fn - Fs)[index,:] - sP
+    for i in range(q.shape[0]):
+        q[i,index,:] += sU
+
+    return (aP, aE, aW, aN, aS, q)
+
+def Dirichletsouthface(
+        zcell, acell, F, D, index, values
+        ):
+    
+    ( zP, zN, zn, zS, zs ) = zcell
+    ( aP, aE, aW, aN, aS, q ) = acell
+    ( Fe, Fw, Fn, Fs ) = F
+    ( De, Dw, Dn, Ds ) = D
+
+    # modify the coefficients like in Versteeg
+    sP = -( Ds[index,:] * ((zP-zS)/(zP-zs))[index,:] + np.maximum(Fs[index,:], np.zeros_like(Fs[index,:])) )
+    sU = -sP * values
+    aS[index,:] = 0
+    aP[index,:] = (aE + aW + aN + aS)[index,:] + (Fe - Fw + Fn - Fs)[index,:] - sP
+    for i in range(q.shape[0]):
+        q[i,index,:] += sU
+
+    return (aP, aE, aW, aN, aS, q)
+
+def Dirichletnorthface(
+        zcell, acell, F, D, index, values
+        ):
+    
+    ( zP, zN, zn, zS, zs ) = zcell
+    ( aP, aE, aW, aN, aS, q ) = acell
+    ( Fe, Fw, Fn, Fs ) = F
+    ( De, Dw, Dn, Ds ) = D
+
+    # modify the coefficients like in Versteeg
+    sP = -( Dn[index,:] * ((zN-zP)/(zn-zP))[index,:] + np.maximum(-Fn[index,:], np.zeros_like(Fn[index,:])) )
+    sU = -sP * values
+    aN[index,:] = 0
+    aP[index,:] = (aE + aW + aN + aS)[index,:] + (Fe - Fw + Fn - Fs)[index,:] - sP
+    for i in range(q.shape[0]):
+        q[i,index,:] += sU
+
+    return (aP, aE, aW, aN, aS, q)
+
+def zerovelocityatr0(
+        rcell, acell, F, D
+        ):
+
+    (aP, aE, aW, aN, aS, q) = Dirichletwestface(rcell, acell, F, D, 0, 0)
+
+    return (aP, aE, aW, aN, aS, q)
+
+def zerovelocityatrR(
+        rcell, acell, F, D
+        ):
+
+    (aP, aE, aW, aN, aS, q) = Dirichletwestface(rcell, acell, F, D, -1, 0)
+
+    return (aP, aE, aW, aN, aS, q)
 
 def axisNeumannBC(
         acell
@@ -987,3 +1094,19 @@ def linebylineTDMA(
             raise ValueError("sweepdirection must be 'r' or 'z'")
 
     return solution
+
+def buildCartesianproblem(
+        N_x, boundary_x, N_y, boundary_y, u, v, m_ew, m_ns, g, P, rho = 1e3
+        ):
+    
+    xx, yy, xcell, ycell = cartesianmesh(N_x, boundary_x, N_y, boundary_y)
+
+    # calculate C/D constants and source terms
+    F = convectionconstants_cartesian(xcell, ycell, u, v, rho)
+    D = diffusionconstants_cartesian(xcell, ycell, m_ew, m_ns)
+    q = sourceterms_cartesian(xcell, ycell, g, P, rho)
+
+    # build coefficients
+    acell = calculate_coefficients(F, D, q)
+
+    return xx, yy, xcell, ycell, acell, F, D 
