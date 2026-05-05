@@ -57,22 +57,22 @@ def linebylineTDMA(
 
     return solution
 
-def solve(acell, initialv, N_r, N_z, sweepdirection = "r", maxiterations:int = 1000, convergence = 1e-4):
+def solve(acell, initial, N_r, N_z, sweepdirection = "r", maxiterations:int = 1000, convergence = 1e-4):
 
-    v = initialv
+    new = initial
     residuals = []
     for i in range(maxiterations):
-        oldv = v
+        old = new
 
-        v = linebylineTDMA(acell, v, N_r, N_z, sweepdirection)
+        new = linebylineTDMA(acell, new, N_r, N_z, sweepdirection)
 
-        residual = (np.max(np.abs(v-oldv)))
+        residual = (np.max(np.abs(new-old)))
         residuals.append(residual)
 
         if residual < convergence:
             break
 
-    return v
+    return new
 
 def uniformmesh(
         N_x, boundary_x, N_y, boundary_y
@@ -204,8 +204,56 @@ def convectionconstantscylindrical(packedpositions, u, v, rho = 1e3):
     
     return F
 
-def interiorcoefficients(
-        F, D, qu, qv
+def interiorcoefficientscartesian(
+        packedpositions, F, D, qu, qv, p
+        ):
+    """
+    Calculates the finite volume coefficients for a quantity
+
+    Params:
+    F : tuple of arrays (4)x[N_r]x[N_z]
+        Convective constants Ff at the faces f
+        (Fe, Fw, Fn, Fs)
+    D : tuple of arrays (4)x[N_r]x[N_z]
+        Diffusive constants Df at the faces f
+        (De, Dw, Dn, Ds)
+
+    Returns:
+    tuple of arrays (q)x[N_r]x[N_z]
+        Finite volume coefficients at the center of each grid cell 
+        (excluding ghost cells)
+        (aP, aE, aW, aN, aS, q)
+    """
+    
+    (AiJ, AIj) = faceareascartesian(packedpositions)
+    (Fw, Fe, Fs, Fn, Gw, Ge, Gs, Gn) = F
+    (Dw, De, Ds, Dn, Ew, Ee, Es, En) = D
+
+    # calculating coefficients for every velocity component
+    # upwind scheme used here
+    aE = ( De + np.maximum(-Fe, 0 ))
+    aW = ( Dw + np.maximum( Fw, 0 ))
+    aN = ( Dn + np.maximum(-Fn, 0 ))
+    aS = ( Ds + np.maximum( Fs, 0 ))        
+
+    aP = (aE + aW + aN + aS) + (Fe - Fw + Fn - Fs)
+    # adding source term due to pressure
+    qu += (p[:-2,1:-1] - p[1:-1,1:-1]) * AiJ[1:-1,1:-1]
+    a = (aP, aE, aW, aN, aS, qu)
+
+    bE = ( Ee + np.maximum(-Ge, 0 ))
+    bW = ( Ew + np.maximum( Gw, 0 ))
+    bN = ( En + np.maximum(-Gn, 0 ))
+    bS = ( Es + np.maximum( Gs, 0 ))   
+
+    bP = (bE + bW + bN + bS) + (Ge - Gw + Gn - Gs)
+    qv += (p[1:-1,:-2] - p[1:-1,1:-1]) * AIj[1:-1,1:-1]
+    b = (bP, bE, bW, bN, bS, qv)
+
+    return a, b
+
+def interiorcoefficientscylindrical(
+        F, D, qu, qw
         ):
     """
     Calculates the finite volume coefficients for a quantity
@@ -246,7 +294,7 @@ def interiorcoefficients(
 
     bP = (bE + bW + bN + bS) + (Ge - Gw + Gn - Gs)
 
-    b = (bP, bE, bW, bN, bS, qv)
+    b = (bP, bE, bW, bN, bS, qw)
 
     return a, b
 
@@ -438,10 +486,9 @@ def correctionconstantscartesian(packedpositions, a, b, ):
     
     return cc
 
-def correctionconstantscylindrical(packedpositions, a, b):
+def faceareascartesian(packedpositions):
 
     (rI, zJ, ri, zj, rrI, zzJ, rri, zzi, rrj, zzj) = packedpositions
-    (aP, aE, aW, aN, aS, qu), (bP, bE, bW, bN, bS, qv) = a, b
 
     # calculate face areas
     AiJ = (zj[1:  ] - zj[0:-1])[None,:] * (rI[1:  ] + rI[0:-1])[:,None]/2
@@ -449,6 +496,15 @@ def correctionconstantscylindrical(packedpositions, a, b):
 
     AiJ= np.pad(AiJ, (0,1), "edge")
     AIj= np.pad(AIj, (0,1), "edge")
+
+    A = (AiJ, AIj)
+
+    return A
+
+def correctionconstantscylindrical(packedpositions, a, b):
+
+    (AiJ, AIj) = faceareascartesian(packedpositions)
+    (aP, aE, aW, aN, aS, qu), (bP, bE, bW, bN, bS, qv) = a, b
 
     # calculate d-terms
     diJ = AiJ/aP
