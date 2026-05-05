@@ -155,10 +155,10 @@ def build_matrix_v(
     Ds = (re**2 - rw**2)/2 * ms/(zP - zS)    
 
     # calculating coefficients of linearised problem
-    aE = -De; aW = -Dw 
+    aE = De; aW = Dw 
     # upwinding scheme used here
-    aN = (-Dn - np.maximum( -Fn/2, np.zeros_like(Fn) ))
-    aS = (-Ds - np.maximum(  Fs/2, np.zeros_like(Fs) ))
+    aN = (Dn + np.maximum( -Fn, np.zeros_like(Fn) ))
+    aS = (Ds + np.maximum(  Fs, np.zeros_like(Fs) ))
 
     match rgridtype:
         case "avoidr=0":
@@ -167,15 +167,15 @@ def build_matrix_v(
 
             # at r = dr/2 we only have flux going eastward, not westward
             aW[0,:] = 0
-            aP[0,:] = - (aN[0,:] + aS[0,:] + aE[0,:] + aW[0,:]) \
-                + mP[0,:] * np.log(np.abs(re[0,:])) * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:])
-            q[0,:] = g[0,:] * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:]) 
-
+            aP[0,:] = (aN[0,:] + aS[0,:] + aE[0,:] + aW[0,:]) + (Fn - Fs)[0,:] \
+                
+            q[0,:] = g[0,:] * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:]) \
+                    # - mP[0,:] * np.log(np.abs(re[0,:])) * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:]) * vP[0,:]
             # calculate the rest of the coefficients
-            aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) \
+            aP[1:,:] = (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) + (Fn-Fs)[1:,:] \
                 + mP[1:,:] * np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
             q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
-                # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
+                    # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
 
         case "withr=0":
             aP = np.zeros_like(aN)
@@ -186,7 +186,7 @@ def build_matrix_v(
             aE[0,:] = 0; aW[0,:] = 0; aN[0,:] = 0; aS[0,:] = 0
 
             # calculate the rest of the coefficients
-            aP[1:,:] = - (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) \
+            aP[1:,:] = (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) + (Fn-Fs)[1:,:] \
                 + mP[1:,:] * np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
             q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
                 # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
@@ -759,20 +759,162 @@ def linebylineTDMA(
         case "r": 
 
             # modify source term to take east and west neighbours
-            q_new = q - aE * previous_v[2:,1:-1] - aW * previous_v[:-2,1:-1]
+            q_new = q + aE * previous_v[2:,1:-1] + aW * previous_v[:-2,1:-1]
 
             for i in range(N_r):
-                solution[i,1:-1] = TDMAsolver( aS[i,:], aP[i,:], aN[i,:], q_new[i,:] )
+                solution[i+1,1:-1] = TDMAsolver( -aS[i,:], aP[i,:], -aN[i,:], q_new[i,:] )
 
         case "z": 
 
             # modify source term to take north and south neighbours
-            q_new = q - aN * previous_v[1:-1,2:] - aS * previous_v[1:-1,:-2]
+            q_new = q + aN * previous_v[1:-1,2:] + aS * previous_v[1:-1,:-2]
 
             for i in range(N_z):
-                solution[1:-1,i] = TDMAsolver( aW[:,i], aP[:,i], aE[:,i], q_new[:,i] )
+                solution[1:-1,i+1] = TDMAsolver( -aW[:,i], aP[:,i], -aE[:,i], q_new[:,i] )
 
         case _:
             raise ValueError("sweepdirection must be 'r' or 'z'")
 
     return solution
+
+# def tdma_1d(a_w, a_p, a_e, q):
+#     """
+#     Solve a 1D tridiagonal system using the Thomas algorithm (TDMA).
+
+#     The system solved is:
+#         -a_W[i] * u[i-1] + a_P[i] * u[i] - a_E[i] * u[i+1] = q[i]
+
+#     Parameters
+#     ----------
+#     a_w : np.ndarray, shape (N,)
+#         West (sub-diagonal) coefficients. a_w[0] is unused (no west neighbour).
+#     a_p : np.ndarray, shape (N,)
+#         Central coefficients.
+#     a_e : np.ndarray, shape (N,)
+#         East (super-diagonal) coefficients. a_e[-1] is unused (no east neighbour).
+#     q   : np.ndarray, shape (N,)
+#         Right-hand side source terms.
+
+#     Returns
+#     -------
+#     u : np.ndarray, shape (N,)
+#         Solution vector.
+#     """
+#     N = len(a_p)
+#     alpha = np.zeros(N)   # modified central coefficients
+#     beta  = np.zeros(N)   # modified RHS
+
+#     # Forward sweep
+#     alpha[0] = a_p[0]
+#     beta[0]  = q[0]
+#     for i in range(1, N):
+#         factor   = a_w[i] / alpha[i - 1]
+#         alpha[i] = a_p[i] - factor * a_e[i - 1]
+#         beta[i]  = q[i]   + factor * beta[i - 1]
+
+#     # Back substitution
+#     u = np.zeros(N)
+#     u[-1] = beta[-1] / alpha[-1]
+#     for i in range(N - 2, -1, -1):
+#         u[i] = (beta[i] + a_e[i] * u[i + 1]) / alpha[i]
+
+#     return u
+
+# def tdma_2d(a_P, a_E, a_W, a_N, a_S, q_P,
+#             sweep='EW', n_sweeps=1):
+#     """
+#     2D line-by-line TDMA solver for the finite-volume equation:
+
+#         a_P * u_P = a_E * u_E + a_W * u_W + a_N * u_N + a_S * u_S + q_P
+
+#     which is rearranged to the standard form:
+
+#         -a_W * u_W + a_P * u_P - a_E * u_E = a_N * u_N + a_S * u_S + q_P  (EW sweep)
+#         -a_S * u_S + a_P * u_P - a_N * u_N = a_E * u_E + a_W * u_W + q_P  (NS sweep)
+
+#     Parameters
+#     ----------
+#     a_P : np.ndarray, shape (NY, NX)
+#         Central coefficients.
+#     a_E : np.ndarray, shape (NY, NX)
+#         East neighbour coefficients.
+#     a_W : np.ndarray, shape (NY, NX)
+#         West neighbour coefficients.
+#     a_N : np.ndarray, shape (NY, NX)
+#         North neighbour coefficients.
+#     a_S : np.ndarray, shape (NY, NX)
+#         South neighbour coefficients.
+#     q_P : np.ndarray, shape (NY, NX)
+#         Source terms.
+#     sweep : str, optional
+#         'EW' — sweep along rows (east-west lines, i.e. fix j, vary i).
+#         'NS' — sweep along columns (north-south lines, i.e. fix i, vary j).
+#         Default is 'EW'.
+#     n_sweeps : int, optional
+#         Number of full passes over all lines. More passes improve convergence
+#         when cross-direction coupling is strong. Default is 1.
+
+#     Returns
+#     -------
+#     u : np.ndarray, shape (NY, NX)
+#         Solution field.
+
+#     Notes
+#     -----
+#     Index convention:  u[j, i]
+#         j = 0  → south boundary,  j = NY-1 → north boundary
+#         i = 0  → west  boundary,  i = NX-1 → east  boundary
+#     Boundary coefficients (a_E at i=NX-1, a_W at i=0, etc.) should be zero,
+#     which is the natural result of a standard FV discretisation with boundary
+#     conditions already absorbed into a_P and q_P.
+#     """
+#     sweep = sweep.upper()
+#     if sweep not in ('EW', 'NS'):
+#         raise ValueError("sweep must be 'EW' or 'NS'.")
+
+#     NY, NX = a_P.shape
+#     u = np.zeros((NY, NX))
+
+#     for _ in range(n_sweeps):
+
+#         if sweep == 'EW':
+#             # ------------------------------------------------------------------
+#             # Sweep east-west: for each row j, solve a tridiagonal system in i.
+#             # Unknowns on the line  : u[j, 0], u[j, 1], ..., u[j, NX-1]
+#             # Cross-direction terms : a_N[j,i]*u[j+1,i] + a_S[j,i]*u[j-1,i]
+#             #   treated explicitly from the current iterate of u.
+#             # ------------------------------------------------------------------
+#             for j in range(NY):
+#                 # Build the explicit cross-direction contribution
+#                 rhs = q_P[j, :].copy()
+
+#                 if j < NY - 1:          # north neighbour exists
+#                     rhs += a_N[j, :] * u[j + 1, :]
+#                 if j > 0:               # south neighbour exists
+#                     rhs += a_S[j, :] * u[j - 1, :]
+
+#                 # 1-D TDMA along the row
+#                 # sub-diagonal  → a_W  (connection to west)
+#                 # super-diagonal → a_E (connection to east)
+#                 u[j, :] = tdma_1d(a_W[j, :], a_P[j, :], a_E[j, :], rhs)
+
+#         else:  # NS
+#             # ------------------------------------------------------------------
+#             # Sweep north-south: for each column i, solve a tridiagonal system
+#             # in j.
+#             # Unknowns on the line  : u[0, i], u[1, i], ..., u[NY-1, i]
+#             # Cross-direction terms : a_E[j,i]*u[j,i+1] + a_W[j,i]*u[j,i-1]
+#             # ------------------------------------------------------------------
+#             for i in range(NX):
+#                 rhs = q_P[:, i].copy()
+
+#                 if i < NX - 1:          # east neighbour exists
+#                     rhs += a_E[:, i] * u[:, i + 1]
+#                 if i > 0:               # west neighbour exists
+#                     rhs += a_W[:, i] * u[:, i - 1]
+
+#                 # sub-diagonal  → a_S  (connection to south, i.e. j-1)
+#                 # super-diagonal → a_N (connection to north, i.e. j+1)
+#                 u[:, i] = tdma_1d(a_S[:, i], a_P[:, i], a_N[:, i], rhs)
+
+#     return u
