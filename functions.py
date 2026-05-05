@@ -1080,7 +1080,7 @@ def linebylineTDMA(
             q_new = q - aE * previous_v[2:,1:-1] - aW * previous_v[:-2,1:-1]
 
             for i in range(N_r):
-                solution[i,1:-1] = TDMAsolver( aS[i,:], aP[i,:], aN[i,:], q_new[i,:] )
+                solution[i+1,1:-1] = TDMAsolver( aS[i,:], aP[i,:], aN[i,:], q_new[i,:] )
 
         case "z": 
 
@@ -1088,7 +1088,7 @@ def linebylineTDMA(
             q_new = q - aN * previous_v[1:-1,2:] - aS * previous_v[1:-1,:-2]
 
             for i in range(N_z):
-                solution[1:-1,i] = TDMAsolver( aW[:,i], aP[:,i], aE[:,i], q_new[:,i] )
+                solution[1:-1,i+1] = TDMAsolver( aW[:,i], aP[:,i], aE[:,i], q_new[:,i] )
 
         case _:
             raise ValueError("sweepdirection must be 'r' or 'z'")

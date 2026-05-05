@@ -40,13 +40,9 @@ def linebylineTDMA(
 
             # modify source term to take east and west neighbours
             q_new = q - aE * previous - aW * previous
-            print(q_new.shape)
-            print(aP.shape)
-            print(aS.shape)
-            print(N_r)
 
             for i in range(N_r):
-                solution[i,:] = TDMAsolver( aS[i,:], aP[i,:], aN[i,:], q_new[i,:] )
+                solution[i+1,:] = TDMAsolver( aS[i,:], aP[i,:], aN[i,:], q_new[i,:] )
 
         case "z": 
 
@@ -54,12 +50,29 @@ def linebylineTDMA(
             q_new = q - aN * previous - aS * previous
 
             for i in range(N_z):
-                solution[:,i] = TDMAsolver( aW[:,i], aP[:,i], aE[:,i], q_new[:,i] )
+                solution[:,i+1] = TDMAsolver( aW[:,i], aP[:,i], aE[:,i], q_new[:,i] )
 
         case _:
             raise ValueError("sweepdirection must be 'r' or 'z'")
 
     return solution
+
+def solve(acell, initialv, N_r, N_z, sweepdirection = "r", maxiterations:int = 1000, convergence = 1e-4):
+
+    v = initialv
+    residuals = []
+    for i in range(maxiterations):
+        oldv = v
+
+        v = linebylineTDMA(acell, v, N_r, N_z, sweepdirection)
+
+        residual = (np.max(np.abs(v-oldv)))
+        residuals.append(residual)
+
+        if residual < convergence:
+            break
+
+    return v
 
 def uniformmesh(
         N_x, boundary_x, N_y, boundary_y
@@ -478,12 +491,12 @@ def pressurecoefficients(cc, u, v):
 
     return c
 
-def pressurecorrection(cc, u, v, p, N_x, N_y, alpha_p):
+def pressurecorrection(cc, u, v, p, N_x, N_y, alpha_p, sweepdirection = "r", maxiterations = 1000, convergence = 1e-5):
 
     c = pressurecoefficients(cc, u, v)
     (cP, cE, cW, cN, cS, qp) = c
 
-    pc = linebylineTDMA(c, p[0:-1,0:-1], N_x, N_y)
+    pc = solve(c, p[0:-1,0:-1], N_x, N_y, sweepdirection, maxiterations, convergence)
 
     pnew = p.copy()
     pnew[0:-1,0:-1] = p[0:-1,0:-1] + alpha_p * pc
