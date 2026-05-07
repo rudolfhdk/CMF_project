@@ -65,7 +65,7 @@ def generate_mesh(
             # uniform grid, with ghost cells, avoiding r = 0
             dr = boundary_r/(N_r-1/2)
             # r = np.arange(-dr/2, boundary_r + 2*dr, dr)
-            r = np.linspace(-1*dr/2, boundary_r+dr, N_r+2)
+            r = np.linspace(-dr/2, boundary_r+dr, N_r+2)
         case "withr=0":
             # uniform grid with ghost cells
             dr = boundary_r/(N_r-1)
@@ -97,7 +97,7 @@ def generate_mesh(
     return rr, zz, rcell, zcell
 
 def build_matrix_v(
-        rcell: tuple, zcell: tuple, v, w, mP, m_ew, m_ns, g, rho = 1e3, rgridtype = "avoidr=0"
+        rcell: tuple, zcell: tuple, v, w, mP, g, rho = 1e3, rgridtype = "avoidr=0"
         ):
     """
     Calculates the coefficients of the discretised problem 
@@ -112,8 +112,8 @@ def build_matrix_v(
         (zP, zE, ze, zW, zw)
     w : array [1+N_r+1]x[1+N_z+1]
         Axial velocity at the center of each grid cell (including ghost cells)
-    mP : array [N_r]x[N_z]
-        Viscosity at the center each grid cell (excluding ghost cells)
+    mP : array [1+N_r+1]x[1+N_z+1]
+        Viscosity at the center each grid cell (including ghost cells)
     m_ew : array [N_r+1]x[N_z]
         Viscosity at the east-west faces between grid cells
     m_ns : array [N_r]x[N_z+1]
@@ -131,6 +131,9 @@ def build_matrix_v(
     ( rP, rE, re, rW, rw ) = rcell
     ( zP, zN, zn, zS, zs ) = zcell
 
+    # viscosity at interior cells
+    mcell = mP[1:-1,1:-1]
+
     # calculate axial velocity at faces, using CDS
     wn = ( w[1:-1,2:  ] + w[1:-1,1:-1] )/2
     ws = ( w[1:-1,1:-1] + w[1:-1, :-2] )/2
@@ -138,10 +141,9 @@ def build_matrix_v(
     # velocity for source terms
     vP = v[1:-1,1:-1]
     
-    # re-ordering viscosity for readability
-    # (assumes staggered grid for viscosity mu)
-    me = m_ew[1:,:]; mw = m_ew[:-1,:]
-    mn = m_ns[:,1:]; ms = m_ns[:,:-1]
+    # just interpolate the viscosity at the faces
+    me = (mP[2:  ,1:-1]+mP[1:-1,1:-1])/2; mw = (mP[1:-1,1:-1] + mP[0:-2,1:-1])/2
+    mn = (mP[1:-1,2:  ]+mP[1:-1,1:-1])/2; ms = (mP[1:-1,1:-1] + mP[1:-1,0:-2])/2
 
     # calculating convective fluxes 
     Fn = rho * (re**2 - rw**2)/2 * wn
@@ -167,15 +169,14 @@ def build_matrix_v(
 
             # at r = dr/2 we only have flux going eastward, not westward
             aW[0,:] = 0
-            aP[0,:] = (aN[0,:] + aS[0,:] + aE[0,:] + aW[0,:]) + (Fn - Fs)[0,:] \
-                
-            q[0,:] = g[0,:] * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:]) \
-                    # - mP[0,:] * np.log(np.abs(re[0,:])) * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:]) * vP[0,:]
+            aP[0,:] = (aN[0,:] + aS[0,:] + aE[0,:] + aW[0,:]) + (Fn - Fs)[0,:]
+            q[0,:] = g[0,:] * (re[0,:]**2 - rw[0,:]**2)/2 * (zn[0,:] - zs[0,:])
+
             # calculate the rest of the coefficients
             aP[1:,:] = (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) + (Fn-Fs)[1:,:] \
-                + mP[1:,:] * np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
+                + mcell[1:,:]/rP[1:,:] * (re[1:,:]-rw[1:,:]) * (zn[1:,:] - zs[1:,:])
             q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
-                    # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
+                    #   - mcell[1:,:]/rP[1:,:] * (re[1:,:]-rw[1:,:]) * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
 
         case "withr=0":
             aP = np.zeros_like(aN)
@@ -184,12 +185,13 @@ def build_matrix_v(
             # explicitly enforce v = 0 at r = 0
             aP[0,:] = 1
             aE[0,:] = 0; aW[0,:] = 0; aN[0,:] = 0; aS[0,:] = 0
+            q[0,:] = 0
 
             # calculate the rest of the coefficients
             aP[1:,:] = (aN[1:,:] + aS[1:,:] + aE[1:,:] + aW[1:,:]) + (Fn-Fs)[1:,:] \
-                + mP[1:,:] * np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:])
+                + mcell[1:,:]/rP[1:,:] * (re[1:,:]-rw[1:,:]) * (zn[1:,:] - zs[1:,:])
             q[1:,:] = g[1:,:] * (re[1:,:]**2 - rw[1:,:]**2)/2 * (zn[1:,:] - zs[1:,:]) \
-                # - mP[1:,:]* np.log(np.abs(re[1:,:]/rw[1:,:])) * (re[1:,:]**2-rw[1:,:]**2)/2 * (zn[1:,:]-zs[1:,:]) * vP[1:,:]
+                # - mcell[1:,:]/rP[1:,:] * (re[1:,:]-rw[1:,:])* (zn[1:,:]-zs[1:,:]) * vP[1:,:]
             
 
 
@@ -203,11 +205,12 @@ def axisNeumannBC(
     aS_new = aS.copy(); aN_new = aN.copy(); aP_new = aP.copy()
     aW_new = aW.copy(); aE_new = aE.copy(); q_new = q.copy()
     
-    aP_new[1,:] =  np.ones_like(aP[1,:])
-    aE_new[1,:] = -np.ones_like(aE[1,:]); 
-    aW_new[1,:] =  np.zeros_like(aW_new[1,:])
-    aS_new[1,:] =  np.zeros_like(aN[1,:]); aS_new[1,:] = np.zeros_like(aS_new[1,:])
-    q_new [1,:] =  0
+    index = 0
+    aP_new[index,:] =  np.ones_like(aP[index,:])
+    aE_new[index,:] = -np.ones_like(aE[index,:]); 
+    aW_new[index,:] =  np.zeros_like(aW_new[index,:])
+    aS_new[index,:] =  np.zeros_like(aN[index,:]); aS_new[index,:] = np.zeros_like(aS_new[index,:])
+    q_new [index,:] =  0
 
     newacell = (aP_new, aE_new, aW_new, aN_new, aS_new, q_new)
 
@@ -283,7 +286,6 @@ def wallNeumannBC(
     aW_new[-1,:] = aW[-1,:] + aE[-1,:]
     q_new [-1,:] = values - ( (rE-rW)*aE )[-1,:]
     aE_new[-1,:] = np.zeros_like(aE[-1,:])
-    aN_new[-1,:] = np.zeros_like(aN[-1,:]); aS_new[-1,:] = np.zeros_like(aS[-1,:])
 
     newacell = (aP_new, aE_new, aW_new, aN_new, aS_new, q_new)
 
@@ -320,7 +322,7 @@ def wallNeumannBC2(
     aW_new = aW.copy(); aE_new = aE.copy(); q_new = q.copy()
     aS_new = aS.copy(); aN_new = aN.copy(); aP_new = aP.copy()
 
-    aW_new[-1,:] = -1
+    aW_new[-1,:] = 1
     aP_new[-1,:] = 1
     q_new [-1,:] = values * ( (rP[-1,:]-rW[-1,:]) )
     aE_new[-1,:] = np.zeros_like(aE[-1,:])
@@ -473,9 +475,9 @@ def inletNeumannBC2(
     aS_new = aS.copy(); aN_new = aN.copy(); q_new = q.copy()
     aW_new = aW.copy(); aE_new = aE.copy(); aP_new = aP.copy()
 
-    aP_new[:,0] = -np.ones_like(aS[:,0])
-    aN_new[:,0] =  np.ones_like(aS[:,0])
-    q_new [:,0] = values * ( (zN[:,0]-zP[:,0]) )
+    aP_new[:,0] = np.ones_like(aS[:,0])
+    aN_new[:,0] = np.ones_like(aS[:,0])
+    q_new [:,0] = -values * ( (zN[:,0]-zP[:,0]) )
     aS_new[:,0] = np.zeros_like(aS[:,0])
     aE_new[:,0] = np.zeros_like(aE[:,0]); aW_new[:,0] = np.zeros_like(aW[:,0])
     
@@ -557,7 +559,7 @@ def outletNeumannBC2(
     aW_new = aW.copy(); aE_new = aE.copy(); aP_new = aP.copy()
 
     aP_new[:,-1] = np.ones_like(aS[:,-1])
-    aS_new[:,-1] = -np.ones_like(aS[:,-1])
+    aS_new[:,-1] = np.ones_like(aS[:,-1])
     q_new [:,-1] = values * ( (zP[:,-1]-zS[:,-1]) )
     aN_new[:,-1] = np.zeros_like(aN[:,-1])
     aE_new[:,-1] = np.zeros_like(aE[:,-1]); aW_new[:,-1] = np.zeros_like(aW[:,-1])
@@ -625,7 +627,8 @@ def applyBCs(
         case "Neumann":
             acell = inletNeumannBC(acell, inletvalues, zcell)
         case _:
-            raise ValueError("Invalid inlet BC name, must be 'Neumann' or 'Dirichlet'")
+            # raise ValueError("Invalid inlet BC name, must be 'Neumann' or 'Dirichlet'")
+            print("hi")
     # outlet
     match outletBC:
         case "Dirichlet":
@@ -634,8 +637,12 @@ def applyBCs(
             acell = outletNeumannBC(acell, outletvalues, zcell)
         case _:
             raise ValueError("Invalid outlet BC name, must be 'Neumann' or 'Dirichlet'")
-    # apply Neumann BC around r = 0
-    acell = axisNeumannBC(acell)
+    # apply Neumann BC around r = 0 if necessary
+    match rgridtype:
+        case "avoidr=0":
+            acell = axisNeumannBC(acell)
+        case "withr=0":
+            dummy = 0
 
     return acell
 
@@ -697,7 +704,8 @@ def applyBCs2(
         case "Neumann":
             acell = inletNeumannBC2(acell, inletvalues, zcell)
         case _:
-            raise ValueError("Invalid inlet BC name, must be 'Neumann' or 'Dirichlet'")
+            # raise ValueError("Invalid inlet BC name, must be 'Neumann' or 'Dirichlet'")
+            print("hi")
     # outlet
     match outletBC:
         case "Dirichlet":
@@ -714,11 +722,17 @@ def applyBCs2(
             donothing = True
         case _:
             raise ValueError("Invalid rgridtype, must be 'avoidr=0' or 'withr=0'")
-    
+    # apply Neumann BC at axis if necessary
+    match rgridtype:
+        case "avoidr=0":
+            acell = axisNeumannBC(acell)
+        case "withr=0":
+            dummy = 0
+
     return acell
 
 def linebylineNumPy(
-        acell, previous_v, N_r, N_z, sweepdirection = "r"
+        acell, previous_v, N_r, N_z, sweepdirection = "z"
         ):
 
     (aP, aE, aW, aN, aS, q) = acell
@@ -728,7 +742,8 @@ def linebylineNumPy(
     match sweepdirection:
         
         case "r": 
-
+            # this sweep direction is broken. Do not use it
+            raise ValueError("Sweep direction 'r' is broken, choose 'z' instead")
             for i in range(N_r):
                 A = np.diag(aS[i,:-1], k=-1) + np.diag(aP[i,:], k=0) + np.diag(aN[i,1:], k=1)
                 Q = q[i,:] - aE[i,:] * previous_v[(i+2),1:-1] - aW[i,:] * previous_v[i,1:-1]
@@ -757,164 +772,203 @@ def linebylineTDMA(
     match sweepdirection:
         
         case "r": 
-
-            # modify source term to take east and west neighbours
-            q_new = q + aE * previous_v[2:,1:-1] + aW * previous_v[:-2,1:-1]
+            solution[0,   1:-1] = solution[1,1:-1]    # axis ghost row
+            solution[-1,  1:-1] = solution[-2,1:-1]    # wall ghost row
+            q_new = q + aE * solution[2:,1:-1] + aW * solution[:-2,1:-1]
 
             for i in range(N_r):
-                solution[i+1,1:-1] = TDMAsolver( -aS[i,:], aP[i,:], -aN[i,:], q_new[i,:] )
+                # modify source term to take east and west neighbours
+                q_new_i = q[i,:] + aE[i,:] * solution[i+2,1:-1] + aW[i,:] * solution[i,1:-1]
+                solution[i+1,1:-1] = TDMAsolver( -aS[i,:], aP[i,:], -aN[i,:], q_new_i )
 
         case "z": 
 
-            # modify source term to take north and south neighbours
             q_new = q + aN * previous_v[1:-1,2:] + aS * previous_v[1:-1,:-2]
 
             for i in range(N_z):
-                solution[1:-1,i+1] = TDMAsolver( -aW[:,i], aP[:,i], -aE[:,i], q_new[:,i] )
+                # modify source term to take north and south neighbours
+                q_new_i = q[:,i] + aN[:,i] * solution[1:-1,i+2] + aS[:,i] * solution[1:-1,i]
+                solution[1:-1,i+1] = TDMAsolver( -aW[:,i], aP[:,i], -aE[:,i], q_new_i )
 
         case _:
             raise ValueError("sweepdirection must be 'r' or 'z'")
 
     return solution
 
-# def tdma_1d(a_w, a_p, a_e, q):
-#     """
-#     Solve a 1D tridiagonal system using the Thomas algorithm (TDMA).
+def axialvelocityfrompressuregradient(dPdz, gz):
 
-#     The system solved is:
-#         -a_W[i] * u[i-1] + a_P[i] * u[i] - a_E[i] * u[i+1] = q[i]
+    return
 
-#     Parameters
-#     ----------
-#     a_w : np.ndarray, shape (N,)
-#         West (sub-diagonal) coefficients. a_w[0] is unused (no west neighbour).
-#     a_p : np.ndarray, shape (N,)
-#         Central coefficients.
-#     a_e : np.ndarray, shape (N,)
-#         East (super-diagonal) coefficients. a_e[-1] is unused (no east neighbour).
-#     q   : np.ndarray, shape (N,)
-#         Right-hand side source terms.
+def Nikuradse(rr, R): 
+    """
+    Nikuradse's formula for my Prandtl mixing length model.
+    y = R - r in my case, as my radius goes from the center
+    of the pipe to the wall, whereas y is defined as the 
+    distance from the wall.
+    """
+    y = R - rr
+    l = R * ( 0.14 - 0.08*(1-y/R)**2 - 0.06*(1-y/R)**4 )
 
-#     Returns
-#     -------
-#     u : np.ndarray, shape (N,)
-#         Solution vector.
-#     """
-#     N = len(a_p)
-#     alpha = np.zeros(N)   # modified central coefficients
-#     beta  = np.zeros(N)   # modified RHS
+    return l
 
-#     # Forward sweep
-#     alpha[0] = a_p[0]
-#     beta[0]  = q[0]
-#     for i in range(1, N):
-#         factor   = a_w[i] / alpha[i - 1]
-#         alpha[i] = a_p[i] - factor * a_e[i - 1]
-#         beta[i]  = q[i]   + factor * beta[i - 1]
+def applyeddyviscosity(rr, w, mP, R, density = 1e3):
+    """
+    Applies eddy viscosity model and Prandtl mixing length model
+    to compute "total" dynamic viscosity.
+    """
 
-#     # Back substitution
-#     u = np.zeros(N)
-#     u[-1] = beta[-1] / alpha[-1]
-#     for i in range(N - 2, -1, -1):
-#         u[i] = (beta[i] + a_e[i] * u[i + 1]) / alpha[i]
+    l = Nikuradse(rr, R)
+    dwdr = (w[2:  ,:] - w[0:-2,:])/(rr[2:  ,:] - rr[0:-2,:])
+    
+    eddyviscosity = np.zeros_like(mP)
+    eddyviscosity[1:-1,:] = l[1:-1,:]**2 * - dwdr
+    # at the center of the pipe, dw/dr = 0 because axisymmetry
+    eddyviscosity[rr<=0] = 0
+    # outside the pipe it should be 0 too otherwise we get negative viscosities
+    eddyviscosity[rr>=R] = 0
+    
+    newviscosity = mP + eddyviscosity * density
 
-#     return u
+    return newviscosity
 
-# def tdma_2d(a_P, a_E, a_W, a_N, a_S, q_P,
-#             sweep='EW', n_sweeps=1):
-#     """
-#     2D line-by-line TDMA solver for the finite-volume equation:
+def tdma_1d(a_w, a_p, a_e, q):
+    """
+    Solve a 1D tridiagonal system using the Thomas algorithm (TDMA).
 
-#         a_P * u_P = a_E * u_E + a_W * u_W + a_N * u_N + a_S * u_S + q_P
+    The system solved is:
+        -a_W[i] * u[i-1] + a_P[i] * u[i] - a_E[i] * u[i+1] = q[i]
 
-#     which is rearranged to the standard form:
+    Parameters
+    ----------
+    a_w : np.ndarray, shape (N,)
+        West (sub-diagonal) coefficients. a_w[0] is unused (no west neighbour).
+    a_p : np.ndarray, shape (N,)
+        Central coefficients.
+    a_e : np.ndarray, shape (N,)
+        East (super-diagonal) coefficients. a_e[-1] is unused (no east neighbour).
+    q   : np.ndarray, shape (N,)
+        Right-hand side source terms.
 
-#         -a_W * u_W + a_P * u_P - a_E * u_E = a_N * u_N + a_S * u_S + q_P  (EW sweep)
-#         -a_S * u_S + a_P * u_P - a_N * u_N = a_E * u_E + a_W * u_W + q_P  (NS sweep)
+    Returns
+    -------
+    u : np.ndarray, shape (N,)
+        Solution vector.
+    """
+    N = len(a_p)
+    alpha = np.zeros(N)   # modified central coefficients
+    beta  = np.zeros(N)   # modified RHS
 
-#     Parameters
-#     ----------
-#     a_P : np.ndarray, shape (NY, NX)
-#         Central coefficients.
-#     a_E : np.ndarray, shape (NY, NX)
-#         East neighbour coefficients.
-#     a_W : np.ndarray, shape (NY, NX)
-#         West neighbour coefficients.
-#     a_N : np.ndarray, shape (NY, NX)
-#         North neighbour coefficients.
-#     a_S : np.ndarray, shape (NY, NX)
-#         South neighbour coefficients.
-#     q_P : np.ndarray, shape (NY, NX)
-#         Source terms.
-#     sweep : str, optional
-#         'EW' — sweep along rows (east-west lines, i.e. fix j, vary i).
-#         'NS' — sweep along columns (north-south lines, i.e. fix i, vary j).
-#         Default is 'EW'.
-#     n_sweeps : int, optional
-#         Number of full passes over all lines. More passes improve convergence
-#         when cross-direction coupling is strong. Default is 1.
+    # Forward sweep
+    alpha[0] = a_p[0]
+    beta[0]  = q[0]
+    for i in range(1, N):
+        factor   = a_w[i] / alpha[i - 1]
+        alpha[i] = a_p[i] - factor * a_e[i - 1]
+        beta[i]  = q[i]   + factor * beta[i - 1]
 
-#     Returns
-#     -------
-#     u : np.ndarray, shape (NY, NX)
-#         Solution field.
+    # Back substitution
+    u = np.zeros(N)
+    u[-1] = beta[-1] / alpha[-1]
+    for i in range(N - 2, -1, -1):
+        u[i] = (beta[i] + a_e[i] * u[i + 1]) / alpha[i]
 
-#     Notes
-#     -----
-#     Index convention:  u[j, i]
-#         j = 0  → south boundary,  j = NY-1 → north boundary
-#         i = 0  → west  boundary,  i = NX-1 → east  boundary
-#     Boundary coefficients (a_E at i=NX-1, a_W at i=0, etc.) should be zero,
-#     which is the natural result of a standard FV discretisation with boundary
-#     conditions already absorbed into a_P and q_P.
-#     """
-#     sweep = sweep.upper()
-#     if sweep not in ('EW', 'NS'):
-#         raise ValueError("sweep must be 'EW' or 'NS'.")
+    return u
 
-#     NY, NX = a_P.shape
-#     u = np.zeros((NY, NX))
+def tdma_2d(a_P, a_E, a_W, a_N, a_S, q_P,
+            sweep='EW', n_sweeps=1):
+    """
+    2D line-by-line TDMA solver for the finite-volume equation:
 
-#     for _ in range(n_sweeps):
+        a_P * u_P = a_E * u_E + a_W * u_W + a_N * u_N + a_S * u_S + q_P
 
-#         if sweep == 'EW':
-#             # ------------------------------------------------------------------
-#             # Sweep east-west: for each row j, solve a tridiagonal system in i.
-#             # Unknowns on the line  : u[j, 0], u[j, 1], ..., u[j, NX-1]
-#             # Cross-direction terms : a_N[j,i]*u[j+1,i] + a_S[j,i]*u[j-1,i]
-#             #   treated explicitly from the current iterate of u.
-#             # ------------------------------------------------------------------
-#             for j in range(NY):
-#                 # Build the explicit cross-direction contribution
-#                 rhs = q_P[j, :].copy()
+    which is rearranged to the standard form:
 
-#                 if j < NY - 1:          # north neighbour exists
-#                     rhs += a_N[j, :] * u[j + 1, :]
-#                 if j > 0:               # south neighbour exists
-#                     rhs += a_S[j, :] * u[j - 1, :]
+        -a_W * u_W + a_P * u_P - a_E * u_E = a_N * u_N + a_S * u_S + q_P  (EW sweep)
+        -a_S * u_S + a_P * u_P - a_N * u_N = a_E * u_E + a_W * u_W + q_P  (NS sweep)
 
-#                 # 1-D TDMA along the row
-#                 # sub-diagonal  → a_W  (connection to west)
-#                 # super-diagonal → a_E (connection to east)
-#                 u[j, :] = tdma_1d(a_W[j, :], a_P[j, :], a_E[j, :], rhs)
+    Parameters
+    ----------
+    a_P : np.ndarray, shape (NY, NX)
+        Central coefficients.
+    a_E : np.ndarray, shape (NY, NX)
+        East neighbour coefficients.
+    a_W : np.ndarray, shape (NY, NX)
+        West neighbour coefficients.
+    a_N : np.ndarray, shape (NY, NX)
+        North neighbour coefficients.
+    a_S : np.ndarray, shape (NY, NX)
+        South neighbour coefficients.
+    q_P : np.ndarray, shape (NY, NX)
+        Source terms.
+    sweep : str, optional
+        'EW' — sweep along rows (east-west lines, i.e. fix j, vary i).
+        'NS' — sweep along columns (north-south lines, i.e. fix i, vary j).
+        Default is 'EW'.
+    n_sweeps : int, optional
+        Number of full passes over all lines. More passes improve convergence
+        when cross-direction coupling is strong. Default is 1.
 
-#         else:  # NS
-#             # ------------------------------------------------------------------
-#             # Sweep north-south: for each column i, solve a tridiagonal system
-#             # in j.
-#             # Unknowns on the line  : u[0, i], u[1, i], ..., u[NY-1, i]
-#             # Cross-direction terms : a_E[j,i]*u[j,i+1] + a_W[j,i]*u[j,i-1]
-#             # ------------------------------------------------------------------
-#             for i in range(NX):
-#                 rhs = q_P[:, i].copy()
+    Returns
+    -------
+    u : np.ndarray, shape (NY, NX)
+        Solution field.
 
-#                 if i < NX - 1:          # east neighbour exists
-#                     rhs += a_E[:, i] * u[:, i + 1]
-#                 if i > 0:               # west neighbour exists
-#                     rhs += a_W[:, i] * u[:, i - 1]
+    Notes
+    -----
+    Index convention:  u[j, i]
+        j = 0  → south boundary,  j = NY-1 → north boundary
+        i = 0  → west  boundary,  i = NX-1 → east  boundary
+    Boundary coefficients (a_E at i=NX-1, a_W at i=0, etc.) should be zero,
+    which is the natural result of a standard FV discretisation with boundary
+    conditions already absorbed into a_P and q_P.
+    """
+    sweep = sweep.upper()
+    if sweep not in ('EW', 'NS'):
+        raise ValueError("sweep must be 'EW' or 'NS'.")
 
-#                 # sub-diagonal  → a_S  (connection to south, i.e. j-1)
-#                 # super-diagonal → a_N (connection to north, i.e. j+1)
-#                 u[:, i] = tdma_1d(a_S[:, i], a_P[:, i], a_N[:, i], rhs)
+    NY, NX = a_P.shape
+    u = np.zeros((NY, NX))
 
-#     return u
+    for _ in range(n_sweeps):
+
+        if sweep == 'EW':
+            # ------------------------------------------------------------------
+            # Sweep east-west: for each row j, solve a tridiagonal system in i.
+            # Unknowns on the line  : u[j, 0], u[j, 1], ..., u[j, NX-1]
+            # Cross-direction terms : a_N[j,i]*u[j+1,i] + a_S[j,i]*u[j-1,i]
+            #   treated explicitly from the current iterate of u.
+            # ------------------------------------------------------------------
+            for j in range(NY):
+                # Build the explicit cross-direction contribution
+                rhs = q_P[j, :].copy()
+
+                if j < NY - 1:          # north neighbour exists
+                    rhs += a_N[j, :] * u[j + 1, :]
+                if j > 0:               # south neighbour exists
+                    rhs += a_S[j, :] * u[j - 1, :]
+
+                # 1-D TDMA along the row
+                # sub-diagonal  → a_W  (connection to west)
+                # super-diagonal → a_E (connection to east)
+                u[j, :] = tdma_1d(a_W[j, :], a_P[j, :], a_E[j, :], rhs)
+
+        else:  # NS
+            # ------------------------------------------------------------------
+            # Sweep north-south: for each column i, solve a tridiagonal system
+            # in j.
+            # Unknowns on the line  : u[0, i], u[1, i], ..., u[NY-1, i]
+            # Cross-direction terms : a_E[j,i]*u[j,i+1] + a_W[j,i]*u[j,i-1]
+            # ------------------------------------------------------------------
+            for i in range(NX):
+                rhs = q_P[:, i].copy()
+
+                if i < NX - 1:          # east neighbour exists
+                    rhs += a_E[:, i] * u[:, i + 1]
+                if i > 0:               # west neighbour exists
+                    rhs += a_W[:, i] * u[:, i - 1]
+
+                # sub-diagonal  → a_S  (connection to south, i.e. j-1)
+                # super-diagonal → a_N (connection to north, i.e. j+1)
+                u[:, i] = tdma_1d(a_S[:, i], a_P[:, i], a_N[:, i], rhs)
+
+    return u
