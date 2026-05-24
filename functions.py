@@ -811,22 +811,35 @@ def Nikuradse(rr, R):
 
     return l
 
-def applyeddyviscosity(rr, w, mP, R, density = 1e3):
+def applyeddyviscosity(rr, v, w, mP, R, density = 1e3):
     """
     Applies eddy viscosity model and Prandtl mixing length model
     to compute "total" dynamic viscosity.
     """
 
     l = Nikuradse(rr, R)
-    dwdr = (w[2:  ,:] - w[0:-2,:])/(rr[2:  ,:] - rr[0:-2,:])
-    
+    print(l.shape)
+    dwdr = (w[2:  ,1:-1] - w[0:-2,1:-1])/(rr[2:  ,1:-1] - rr[0:-2,1:-1])
+    dvdr = (v[2:  ,1:-1] - v[0:-2,1:-1])/(rr[2:  ,1:-1] - rr[0:-2,1:-1])
+
+    S = np.sqrt((dwdr**2 + (dvdr - v[1:-1,1:-1]/rr[1:-1,1:-1])**2))
+    S = np.abs(dwdr)
+    print(S.shape)
+
     eddyviscosity = np.zeros_like(mP)
-    eddyviscosity[1:-1,:] = l[1:-1,:]**2 * - dwdr
+    print(mP.shape)
+    print(eddyviscosity.shape)
+    eddyviscosity[1:-1,1:-1] = l[1:-1,1:-1]**2 * S
+
+    # copy edge values
+    eddyviscosity[ 0,1:-1] = eddyviscosity[ 1,1:-1]
+    eddyviscosity[-1,1:-1] = eddyviscosity[-2,1:-1]
+    eddyviscosity[1:-1, 0] = eddyviscosity[1:-1, 1]
+    eddyviscosity[1:-1,-1] = eddyviscosity[1:-1,-2]
+
     # at the center of the pipe, dw/dr = 0 because axisymmetry
-    eddyviscosity[rr<=0] = 0
-    # outside the pipe it should be 0 too otherwise we get negative viscosities
-    eddyviscosity[rr>=R] = 0
-    
+    # eddyviscosity[rr<=0] = 0
+
     newviscosity = mP + eddyviscosity * density
 
     return newviscosity
