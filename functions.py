@@ -736,6 +736,7 @@ def applyBCs2(
 
     return acell
 
+@jit
 def build_matrix_w(
         rcell: tuple, mP, dPdz, g, rho = 1e3, rgridtype="avoidr=0"
         ):
@@ -744,12 +745,11 @@ def build_matrix_w(
 
     # just interpolate the viscosity at the faces
     me = (mP[2:  ,1:-1]+mP[1:-1,1:-1])/2; mw = (mP[1:-1,1:-1] + mP[0:-2,1:-1])/2
-    mn = (mP[1:-1,2:  ]+mP[1:-1,1:-1])/2; ms = (mP[1:-1,1:-1] + mP[1:-1,0:-2])/2
 
     aE = ( me * re / (rE-rP) )[:,0]
     aW = ( mw * rw / (rP-rW) )[:,0]
     aP = ( aE + aW )
-    qP = ( (rho * g - dPdz) * (re**2-rw**2)/2 )[:,0]
+    qP = ( ( (rho * g - dPdz) * (re**2-rw**2)/2 ) )[:,0]
     
     return (aP, aE, aW, qP)
 
@@ -870,7 +870,7 @@ def Nikuradse(rr, R):
 
     return l
 
-def applyeddyviscosity(rr, v, w, mP, R, density = 1e3):
+def applyeddyviscosity(rr,zz, v, w, mP, R, density = 1e3):
     """
     Applies eddy viscosity model and Prandtl mixing length model
     to compute "total" dynamic viscosity.
@@ -880,9 +880,10 @@ def applyeddyviscosity(rr, v, w, mP, R, density = 1e3):
     # print(l.shape)
     dwdr = (w[2:  ,1:-1] - w[0:-2,1:-1])/(rr[2:  ,1:-1] - rr[0:-2,1:-1])
     dvdr = (v[2:  ,1:-1] - v[0:-2,1:-1])/(rr[2:  ,1:-1] - rr[0:-2,1:-1])
+    dvdz = (v[1:-1,2:  ] - v[1:-1,0:-2])/(zz[1:-1,2:  ] - zz[1:-1,0:-2])
 
     # S = np.sqrt((dwdr**2 + (dvdr - v[1:-1,1:-1]/rr[1:-1,1:-1])**2))
-    S = np.abs(dwdr)
+    S = np.abs((dwdr - dvdz))
     # S = -dwdr
     # print(S.shape)
 
