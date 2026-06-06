@@ -32,6 +32,13 @@ def TDMAsolver(a, b, c, d):
     return xc
 
 # my code
+
+def masked(array, mask):
+
+    newarray = array.copy()
+    newarray[1 - mask] = 0
+    return newarray
+
 def generate_mesh( 
         N_r, boundary_r, N_z, boundary_z, rgridtype = "avoidr=0"
         ):
@@ -870,7 +877,7 @@ def Nikuradse(rr, R):
 
     return l
 
-def applyeddyviscosity(rr,zz, v, w, mP, R, density = 1e3):
+def eddyviscosity(rr,zz, v, w, R, density = 1e3):
     """
     Applies eddy viscosity model and Prandtl mixing length model
     to compute "total" dynamic viscosity.
@@ -882,12 +889,10 @@ def applyeddyviscosity(rr,zz, v, w, mP, R, density = 1e3):
     dvdr = (v[2:  ,1:-1] - v[0:-2,1:-1])/(rr[2:  ,1:-1] - rr[0:-2,1:-1])
     dvdz = (v[1:-1,2:  ] - v[1:-1,0:-2])/(zz[1:-1,2:  ] - zz[1:-1,0:-2])
 
-    # S = np.sqrt((dwdr**2 + (dvdr - v[1:-1,1:-1]/rr[1:-1,1:-1])**2))
-    S = np.abs((dwdr - dvdz))
-    # S = -dwdr
-    # print(S.shape)
+    # S = np.sqrt((dwdr**2 + (masked(dvdr, rr[1:-1,1:-1]>0.1*R) - masked((v/rr), rr>0.1*R)[1:-1,1:-1])**2))
+    S = np.abs(dwdr)
 
-    eddyviscosity = np.zeros_like(mP)
+    eddyviscosity = np.zeros_like(w)
     # print(mP.shape)
     # print(eddyviscosity.shape)
     eddyviscosity[1:-1,1:-1] = l[1:-1,1:-1]**2 * S
@@ -901,6 +906,4 @@ def applyeddyviscosity(rr,zz, v, w, mP, R, density = 1e3):
     # at the center of the pipe, dw/dr = 0 because axisymmetry
     # eddyviscosity[rr<=0] = 0
 
-    newviscosity = mP + eddyviscosity * density
-
-    return newviscosity
+    return density * eddyviscosity
