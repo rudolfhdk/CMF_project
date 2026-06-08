@@ -886,8 +886,8 @@ def eddyviscosity(rr,zz, v, w, R, density = 1e3):
     l = Nikuradse(rr, R)
     # print(l.shape)
     dwdr = (w[2:  ,1:-1] - w[0:-2,1:-1])/(rr[2:  ,1:-1] - rr[0:-2,1:-1])
-    dvdr = (v[2:  ,1:-1] - v[0:-2,1:-1])/(rr[2:  ,1:-1] - rr[0:-2,1:-1])
-    dvdz = (v[1:-1,2:  ] - v[1:-1,0:-2])/(zz[1:-1,2:  ] - zz[1:-1,0:-2])
+    # dvdr = (v[2:  ,1:-1] - v[0:-2,1:-1])/(rr[2:  ,1:-1] - rr[0:-2,1:-1])
+    # dvdz = (v[1:-1,2:  ] - v[1:-1,0:-2])/(zz[1:-1,2:  ] - zz[1:-1,0:-2])
 
     # S = np.sqrt((dwdr**2 + (masked(dvdr, rr[1:-1,1:-1]>0.1*R) - masked((v/rr), rr>0.1*R)[1:-1,1:-1])**2))
     S = np.abs(dwdr)

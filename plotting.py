@@ -164,7 +164,7 @@ def animate2(
 
     def update(frame):
         for i in range(number_of_particles):
-            x, y, z = positions_memory[:, i, frame]
+            x, y, z = positions_memory[frame, i,:]
             points[i].set_data([x], [y])
             points[i].set_3d_properties([z])
 
