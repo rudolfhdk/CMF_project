@@ -646,6 +646,8 @@ def applyBCs(
             acell = wallDirichletBC(acell, wallvalues)
         case "Neumann":
             acell = wallNeumannBC(acell, wallvalues, rcell)
+        case None:
+            dummy = 0
         case _:
             raise ValueError("Invalid wall BC name, must be 'Neumann' or 'Dirichlet'")
     # inlet
@@ -719,6 +721,8 @@ def applyBCs2(
             acell = wallDirichletBC(acell, wallvalues)
         case "Neumann":
             acell = wallNeumannBC2(acell, wallvalues, rcell)
+        case None:
+            dummy = 0
         case _:
             raise ValueError("Invalid wall BC name, must be 'Neumann' or 'Dirichlet'")
     # inlet
@@ -907,3 +911,31 @@ def eddyviscosity(rr,zz, v, w, R, density = 1e3):
     # eddyviscosity[rr<=0] = 0
 
     return density * eddyviscosity
+
+def calculateswirlnumber(v, w, rcell, R, density=1e3):
+    """
+    Computes the swirl number at each axial "slice"
+
+    Params:
+    v : array [N_r+2, N_z+2]   tangential velocity (with ghost cells)
+    w : array [N_r+2, N_z+2]   axial velocity (with ghost cells)
+    rcell : tuple (rP, rE, re, rW, rw)
+
+    Returns:
+    S : array [N_z]   swirl number at each axial position
+    """
+    (rP, rE, re, rW, rw) = rcell
+
+
+    # radial quadrature weight: ∫_cell r dr = (re² - rw²)/2
+    dA = (re**2 - rw**2) / 2   # shape [N_r, N_z]
+
+    # angular momentum flux: ∫ ρ v w r² dr = ∫ ρ v w r · (r dr)
+    angularmomentumflux = density * np.sum(v[1:-1, 1:-1] * w[1:-1, 1:-1] * rP * dA, axis=0)
+
+    # axial momentum flux: ∫ ρ w² r dr
+    axialmomentumflux = density * np.sum(w[1:-1,1:-1]**2 * dA, axis=0)
+
+    S = angularmomentumflux / (R * axialmomentumflux)
+
+    return S
