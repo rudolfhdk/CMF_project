@@ -747,7 +747,6 @@ def applyBCs2(
 
     return acell
 
-@jit
 def build_matrix_w(
         rcell: tuple, mP, dPdz, g, rho = 1e3, rgridtype="avoidr=0"
         ):
@@ -774,14 +773,14 @@ def wallDirichletBC_w(bcell, values):
 
     return ( bP, bE, bW, qw )
 
-def wallNeumannBC_w(bcell, values, rcell):
+def NeumannBC_w(bcell, values, rcell, index):
 
     ( rP, rE, re, rW, rw ) = rcell
     ( bP, bE, bW, qw ) = bcell
 
-    bP[-1] = 1; bW[-1] = 1
-    bE[-1] = 0
-    qw[-1] = values * ( (rP[-1,0]-rW[-1,0]) )
+    bP[index] = 1; bE[index] = 1
+    bW[index] = 0
+    qw[index] = values * ( (rE[index,0]-rP[index,0]) )
 
     return ( bP, bE, bW, qw )
 
@@ -939,3 +938,47 @@ def calculateswirlnumber(v, w, rcell, R, density=1e3):
     S = angularmomentumflux / (R * axialmomentumflux)
 
     return S
+
+# log law implementation
+
+def shearvelocity( meanvelocity, R, viscosity = 1e-3, density=1e3 ):
+
+    Reynolds = density/viscosity * meanvelocity * 2 * R
+    
+    # Blasius correlation for friction factor
+    fD = 0.3164 * Reynolds**(-0.25)
+
+    shearvelocity = meanvelocity * np.sqrt(fD/8)
+
+    return shearvelocity
+
+def viscouslayeredge(shearvelocity, viscosity = 1e-3, density = 1e3): 
+
+    yplusmax = 11
+
+    ymax = yplusmax * viscosity/density / shearvelocity
+
+    return ymax
+
+def applywallfunction(rr, radius, meanvelocity, ymaxlog, viscosity = 1e-3, density = 1e3, kappa = 0.41, Cplus = 5):
+
+    nu = viscosity/density
+
+    yy = radius - rr[1:-1,0]
+
+    u_tau = shearvelocity(meanvelocity, radius, viscosity, density)
+
+    ymaxvisc = viscouslayeredge(u_tau, viscosity, density)
+
+    loglawmask = np.logical_and( (yy < ymaxlog) , (yy>ymaxvisc) )
+    viscouslayermask = yy <= ymaxvisc
+
+    # let's fill the wall velocity profile and decompose it later
+    u = np.zeros_like(rr[1:-1,0])
+
+    # calculating viscous sublayer profile
+    u[viscouslayermask] = u_tau**2/(nu) * yy[viscouslayermask]
+    # calculating log law profile
+    u[loglawmask] = u_tau * ( 1/kappa * np.log(yy[loglawmask]*u_tau/nu) + Cplus )
+
+    return u
