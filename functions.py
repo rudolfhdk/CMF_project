@@ -954,7 +954,7 @@ def shearvelocity( meanvelocity, R, viscosity = 1e-3, density=1e3 ):
 
 def viscouslayeredge(shearvelocity, viscosity = 1e-3, density = 1e3): 
 
-    yplusmax = 11
+    yplusmax = 10.9
 
     ymax = yplusmax * viscosity/density / shearvelocity
 

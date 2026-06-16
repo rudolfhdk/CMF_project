@@ -4,3 +4,5 @@ claudeshit.ipynb
 tdma_2d.py
 *.mp4
 .gitignore
+plots/
+animations/
